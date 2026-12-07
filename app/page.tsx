@@ -343,4 +343,69 @@ export default function Home() {
       <div className="mt-2 flex items-center gap-2 text-xs"><span>Join code: <b className="select-all tracking-widest">{trip.join_code}</b></span><button className="rounded border border-white/40 px-2 py-1" onClick={() => { void navigator.clipboard?.writeText(trip.join_code); setNotice("Join code copied."); }}>Copy</button><button className="ml-auto underline" onClick={() => { localStorage.removeItem("tripsplit-last-trip"); setTrip(null); setMe(null); setScreen("home"); }}>Switch trip</button></div>
     </header>
 
-    {(error || notice) && <div className="mx-3 mt-3 space-y-2">{error && <p className="rounded-lg bg-red-100 p-3 text-sm text-red-800">{error}</p>}{notice && <p className="rounded-lg bg-green-100 p-3 text-sm text-green-80
+    {(error || notice) && <div className="mx-3 mt-3 space-y-2">{error && <p className="rounded-lg bg-red-100 p-3 text-sm text-red-800">{error}</p>}{notice && <p className="rounded-lg bg-green-100 p-3 text-sm text-green-800">{notice}</p>}<button className="text-xs underline" onClick={() => { setError(""); setNotice(""); }}>Dismiss</button></div>}
+    {busy && <p className="px-4 pt-2 text-xs text-slate-500">Saving / loading…</p>}
+
+    {tab === "route" && <>
+      <div className="mx-3 mt-3"><p className="text-xs text-slate-500">Route: {trip.origin} → {trip.destination}</p><button disabled={trip.closed} className="mt-2 w-full rounded-lg bg-[#ff8a2b] p-3 font-semibold disabled:opacity-40" onClick={() => { setEditingStop(null); setStopName(""); setStopArrive(""); setStopDepart(""); setStopNotes(""); setStopMode("car"); }}>+ Add stop</button></div>
+      {(stopName || editingStop === null && stops.length === 0) && !trip.closed && <section className={card}>
+        <h2 className="mb-2 font-semibold">{editingStop ? "Edit stop" : "New stop"}</h2>
+        <input className={input} placeholder="Place name" value={stopName} onChange={e => setStopName(e.target.value)} />
+        <label className="mt-2 block text-xs text-slate-500">Arrive<input className={input} type="datetime-local" value={stopArrive} onChange={e => setStopArrive(e.target.value)} /></label>
+        <label className="mt-2 block text-xs text-slate-500">Leave<input className={input} type="datetime-local" value={stopDepart} onChange={e => setStopDepart(e.target.value)} /></label>
+        <textarea className={input} placeholder="Notes" value={stopNotes} onChange={e => setStopNotes(e.target.value)} />
+        <select className={input} value={stopMode} onChange={e => setStopMode(e.target.value)}>{Object.entries(modes).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+        <div className="mt-2 flex gap-2"><button className="rounded-lg bg-[#ff8a2b] px-4 py-2 font-semibold" onClick={saveStop}>Save stop</button><button className="rounded-lg border px-4 py-2" onClick={() => { setStopName(""); setEditingStop(null); }}>Cancel</button></div>
+      </section>}
+      {stops.map((s, i) => <section className={`${card} border-l-4 border-l-[#ff8a2b]`} key={s.id}>
+        <div className="flex items-center gap-2"><span className="text-xs text-slate-500">{i === 0 ? "START" : i === stops.length - 1 ? "DESTINATION" : `STOP ${i}`}</span><span className="flex-1" /><button disabled={trip.closed || i === 0} onClick={() => moveStop(i, -1)}>↑</button><button disabled={trip.closed || i === stops.length - 1} onClick={() => moveStop(i, 1)}>↓</button><button disabled={trip.closed} onClick={() => beginEditStop(s)}>✎</button><button disabled={trip.closed} onClick={() => deleteStop(s.id)}>✕</button></div>
+        <h3 className="mt-1 text-lg font-serif">{s.name}</h3><p className="text-xs text-slate-500">{s.arrive_at ? `Arrive ${new Date(s.arrive_at).toLocaleString()}` : "No arrival set"}{s.depart_at ? ` · Leave ${new Date(s.depart_at).toLocaleString()}` : ""}</p>
+        {s.notes && <p className="mt-2 text-sm">{s.notes}</p>}{s.mode_to_next && <p className="mt-2 text-xs text-slate-500">Next leg: {modes[s.mode_to_next] || s.mode_to_next}</p>}
+      </section>)}
+    </>}
+
+    {tab === "expenses" && <>
+      <section className={card}><p className="text-xs text-slate-500">Total spent</p><h2 className="text-2xl font-semibold">{fmt(report.total)}</h2></section>
+      {!trip.closed && <div className="mx-3"><button className="w-full rounded-lg bg-[#ff8a2b] p-3 font-semibold" onClick={resetExpense}>+ Add expense</button></div>}
+      {showExpenseForm && !trip.closed && <section className={card}>
+        <h2 className="mb-2 font-semibold">New expense</h2>
+        <input className={input} placeholder="Expense title" value={expenseTitle} onChange={e => setExpenseTitle(e.target.value)} />
+        <input className={input} type="number" min="0" step="0.01" placeholder={`Amount (${trip.currency})`} value={expenseAmount} onChange={e => setExpenseAmount(e.target.value)} />
+        <div className="grid grid-cols-2 gap-2"><select className={input} value={expenseCategory} onChange={e => setExpenseCategory(e.target.value)}>{Object.entries(categories).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select><input className={input} type="date" value={expenseDate} onChange={e => setExpenseDate(e.target.value)} /></div>
+        <label className="block text-xs text-slate-500">Paid by<select className={input} value={payer || me.id} onChange={e => setPayer(e.target.value)}>{members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+        <div className="my-2 flex gap-2"><button className={`rounded-lg px-3 py-2 ${splitType === "equal" ? "bg-[#ff8a2b]" : "border"}`} onClick={() => setSplitType("equal")}>Equal split</button><button className={`rounded-lg px-3 py-2 ${splitType === "exact" ? "bg-[#ff8a2b]" : "border"}`} onClick={() => setSplitType("exact")}>Exact amounts</button></div>
+        <p className="mb-1 text-xs text-slate-500">Split among</p>
+        {members.map(m => <div className="flex items-center gap-2 py-1" key={m.id}><input type="checkbox" checked={selectedPeople.includes(m.id)} onChange={e => setSelectedPeople(old => e.target.checked ? [...old, m.id] : old.filter(x => x !== m.id))} /><span className="flex-1 text-sm">{m.name}</span>{splitType === "exact" && selectedPeople.includes(m.id) && <input className="w-28 rounded border p-2 text-sm" type="number" min="0" step="0.01" placeholder="Amount" value={exactAmounts[m.id] || ""} onChange={e => setExactAmounts(old => ({ ...old, [m.id]: e.target.value }))} />}</div>)}
+        <div className="mt-3 flex gap-2"><button className="rounded-lg bg-[#ff8a2b] px-4 py-2 font-semibold" onClick={saveExpense}>Save expense</button><button className="rounded-lg border px-4 py-2" onClick={() => setShowExpenseForm(false)}>Cancel</button></div>
+      </section>}
+      {sortedExpenses.map(e => <section className={card} key={e.id}>
+        <div className="flex items-start gap-2"><b className="flex-1">{categories[e.category] || "📦"} {e.title}</b><b>{fmt(Number(e.amount_paise))}</b></div>
+        <p className="text-xs text-slate-500">{e.spent_on} · paid by {names(e.paid_by)} · {e.split_type} split</p>
+        <p className="mt-1 text-xs text-slate-500">{shares.filter(s => s.expense_id === e.id).map(s => `${names(s.member_id)} ${fmt(Number(s.share_paise))}`).join(" · ")}</p>
+        {!trip.closed && (admin || e.paid_by === me.id) && <button className="mt-2 rounded border px-3 py-1 text-sm" onClick={() => deleteExpense(e.id)}>Delete</button>}
+      </section>)}
+      {!expenses.length && <p className="p-6 text-center text-sm text-slate-500">No expenses yet. Add your first expense.</p>}
+    </>}
+
+    {tab === "people" && <>
+      <section className={card}><b>Join code</b><p className="my-1 text-2xl font-serif tracking-widest">{trip.join_code}</p><p className="text-xs text-slate-500">Share this code with friends. They can choose “Join a trip with code” on their phones.</p></section>
+      {members.map(m => { const net = report.net[m.id] || 0; return <section className={card} key={m.id}>
+        <div className="flex items-center gap-2"><b>{m.name}</b><span className="rounded-full border px-2 py-0.5 text-xs text-slate-500">{m.role}</span><span className="flex-1" /><b className={net > 0 ? "text-green-700" : net < 0 ? "text-red-700" : ""}>{net > 0 ? `Gets back ${fmt(net)}` : net < 0 ? `Owes ${fmt(-net)}` : "Settled"}</b></div>
+        <div className="mt-2 grid grid-cols-2 gap-2"><label className="text-xs text-slate-500">Joined<input className={input} type="date" disabled={!admin} value={m.joined_on} onChange={e => updateMemberDate(m.id, "joined_on", e.target.value)} /></label><label className="text-xs text-slate-500">Left<input className={input} type="date" disabled={!admin} value={m.left_on || ""} onChange={e => updateMemberDate(m.id, "left_on", e.target.value)} /></label></div>
+        {admin && <button className="mt-2 rounded border px-3 py-1 text-sm" onClick={() => toggleAdmin(m)}>Make {m.role === "admin" ? "member" : "admin"}</button>}
+      </section>; })}
+      {admin && <section className={card}><h2 className="mb-2 font-semibold">Add a person</h2><input className={input} placeholder="Name" value={memberName} onChange={e => setMemberName(e.target.value)} /><label className="block text-xs text-slate-500">Join date<input className={input} type="date" value={memberJoinDate} onChange={e => setMemberJoinDate(e.target.value)} /></label><button className="mt-2 rounded-lg bg-[#ff8a2b] px-4 py-2 font-semibold" onClick={addMember}>Add person</button></section>}
+      {admin && <section className={card}><h2 className="mb-2 font-semibold">Trip settings</h2><p className="text-sm">{trip.name}</p><p className="text-xs text-slate-500">{trip.origin} → {trip.destination} · {trip.currency}</p><button className="mt-2 rounded-lg border px-3 py-2" onClick={toggleClosed}>{trip.closed ? "Reopen trip" : "Close trip and lock expenses"}</button></section>}
+    </>}
+
+    {tab === "summary" && <>
+      <section className={card}><b>{trip.closed ? "🔒 Trip closed: final report" : "Report preview"}</b><p className="mt-1 text-xs text-slate-500">{trip.closed ? "Expenses are locked." : "The trip is open. The admin can close it when finished."}</p>{admin && <button className="mt-3 rounded-lg bg-[#ff8a2b] px-4 py-2 font-semibold" onClick={toggleClosed}>{trip.closed ? "Reopen trip" : "Close trip"}</button>}</section>
+      <section className={card}><p className="text-xs text-slate-500">Total trip cost</p><h2 className="text-2xl font-semibold">{fmt(report.total)}</h2></section>
+      <section className={card}><b>Paid vs consumed</b><div className="mt-2 overflow-x-auto"><table className="w-full text-right text-sm"><thead><tr className="border-b text-xs text-slate-500"><th className="py-2 text-left">Person</th><th>Paid</th><th>Consumed</th><th>Net</th></tr></thead><tbody>{members.map(m => <tr className="border-b" key={m.id}><td className="py-2 text-left">{m.name}</td><td>{fmt(report.paid[m.id] || 0)}</td><td>{fmt(report.owed[m.id] || 0)}</td><td>{fmt(report.net[m.id] || 0)}</td></tr>)}</tbody></table></div></section>
+      <section className={card}><b>Spending by category</b>{Object.entries(report.cat).sort((a, b) => b[1] - a[1]).map(([k, v]) => <div className="my-2" key={k}><div className="flex justify-between text-sm"><span>{categories[k] || k}</span><b>{fmt(v)}</b></div><div className="h-2 overflow-hidden rounded bg-slate-100"><div className="h-full bg-[#ff8a2b]" style={{ width: `${Math.round(v / Math.max(1, report.total) * 100)}%` }} /></div></div>)}{!Object.keys(report.cat).length && <p className="mt-2 text-sm text-slate-500">No expenses yet.</p>}</section>
+      <section className={card}><b>Spending by day</b>{Object.entries(report.day).sort((a, b) => a[0].localeCompare(b[0])).map(([d, v]) => <div className="my-2 flex justify-between text-sm" key={d}><span>{d}</span><b>{fmt(v)}</b></div>)}{!Object.keys(report.day).length && <p className="mt-2 text-sm text-slate-500">No expenses yet.</p>}</section>
+      <section className={card}><b>Who pays whom</b>{report.settlements.length ? report.settlements.map((x, i) => <div className="flex items-center gap-2 border-b py-2 text-sm" key={i}><b>{names(x.from)}</b><span>pays</span><b>{names(x.to)}</b><span className="flex-1" /><b>{fmt(x.amount)}</b></div>) : <p className="mt-2 text-sm text-slate-500">Everyone is settled.</p>}</section>
+    </>}
+    <nav className="fixed bottom-0 left-0 right-0 flex border-t bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur">{tabItems.map(item => <button key={item.id} onClick={() => setTab(item.id)} className={`flex-1 border-0 py-3 text-xs ${tab === item.id ? "font-bold text-[#ff8a2b] shadow-[inset_0_3px_#ff8a2b]" : "text-slate-600"}`}>{item.label}</button>)}</nav>
+  </main>;
+}
