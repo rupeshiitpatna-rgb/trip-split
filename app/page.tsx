@@ -51,8 +51,8 @@ export default function Home() {
   const [tripName, setTripName] = useState("");
   const [origin, setOrigin] = useState("");
   const [destination, setDestination] = useState("");
-  const [startDate, setStartDate] = useState(today());
-  const [endDate, setEndDate] = useState(today());
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
   const [currency, setCurrency] = useState("INR");
   const [yourName, setYourName] = useState("");
   const [joinCode, setJoinCode] = useState("");
@@ -67,14 +67,22 @@ export default function Home() {
   const [expenseTitle, setExpenseTitle] = useState("");
   const [expenseAmount, setExpenseAmount] = useState("");
   const [expenseCategory, setExpenseCategory] = useState("food");
-  const [expenseDate, setExpenseDate] = useState(today());
+  const [expenseDate, setExpenseDate] = useState("");
   const [payer, setPayer] = useState("");
   const [splitType, setSplitType] = useState<"equal" | "exact">("equal");
   const [selectedPeople, setSelectedPeople] = useState<string[]>([]);
   const [exactAmounts, setExactAmounts] = useState<Record<string, string>>({});
   const [showExpenseForm, setShowExpenseForm] = useState(false);
   const [memberName, setMemberName] = useState("");
-  const [memberJoinDate, setMemberJoinDate] = useState(today());
+  const [memberJoinDate, setMemberJoinDate] = useState("");
+  useEffect(() => {
+  const currentDate = new Date().toISOString().slice(0, 10);
+
+  setStartDate(currentDate);
+  setEndDate(currentDate);
+  setExpenseDate(currentDate);
+  setMemberJoinDate(currentDate);
+}, []);
 
   const admin = me?.role === "admin";
   const fmt = (v: number) => money(v, trip?.currency || "INR");
