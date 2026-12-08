@@ -550,6 +550,15 @@ export default function Home() {
         <div className="mt-2 grid grid-cols-2 gap-2"><label className="text-xs text-slate-500">Joined<input className={input} type="date" disabled={!admin} value={m.joined_on} onChange={e => updateMemberDate(m.id, "joined_on", e.target.value)} /></label><label className="text-xs text-slate-500">Left<input className={input} type="date" disabled={!admin} value={m.left_on || ""} onChange={e => updateMemberDate(m.id, "left_on", e.target.value)} /></label></div>
         {admin && <button className="mt-2 rounded border px-3 py-1 text-sm" onClick={() => toggleAdmin(m)}>Make {m.role === "admin" ? "member" : "admin"}</button>}
       </section>; })}
+      {admin && <section className={card}><h2 className="mb-2 font-semibold">Add a person</h2><input className={input} placeholder="Name" value={memberName} onChange={e => setMemberName(e.target.value)} /><label className="block text-xs text-slate-500">Join date<input className={input} type="date" value={memberJoinDate} onChange={e => setMemberJoinDate(e.target.value)} /></label><button className="mt-2 rounded-lg bg-[#ff8a2b] px-4 py-2 font-semibold" onClick={addMember}>Add person</button></section>}
+      {admin && <section className={card}><h2 className="mb-2 font-semibold">Trip settings</h2><p className="text-sm">{trip.name}</p><p className="text-xs text-slate-500">{trip.origin} → {trip.destination} · {trip.currency}</p><button className="mt-2 rounded-lg border px-3 py-2" onClick={toggleClosed}>{trip.closed ? "Reopen trip" : "Close trip and lock expenses"}</button></section>}
+    </>}
+
+    {tab === "notifications" && <>
+      <section className="m-3 overflow-hidden rounded-2xl bg-gradient-to-br from-[#17114f] via-[#241c7a] to-[#5144ad] p-5 text-white shadow-lg">
+        <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-[#ffbd87]">TRIP ACTIVITY</p><h2 className="mt-1 font-serif text-2xl">Your group, in the loop.</h2><p className="mt-1 text-sm text-white/75">{unreadCount ? `${unreadCount} unread update${unreadCount === 1 ? "" : "s"}` : "You're all caught up."}</p>
+        <button onClick={markNotificationsRead} className="mt-3 rounded-lg border border-white/30 bg-white/10 px-3 py-2 text-xs font-semibold">Mark all as read</button>
+      </section>
       <section className={card}>
         <div className="flex items-center justify-between gap-2"><div><h2 className="font-semibold">🗳️ Group polls & decisions</h2><p className="mt-1 text-xs text-slate-500">Let everyone vote on plans, places, food and timings.</p></div><button className="rounded-lg bg-[#241c7a] px-3 py-2 text-xs font-semibold text-white" onClick={() => setShowPollForm(v => !v)}>＋ New poll</button></div>
         {showPollForm && <div className="mt-3 space-y-2"><input className={input} placeholder="Question (e.g. Where should we have dinner?)" value={pollQuestion} onChange={e => setPollQuestion(e.target.value)} /><textarea className={input} rows={4} placeholder={"Option 1\\nOption 2\\nOption 3"} value={pollOptionsText} onChange={e => setPollOptionsText(e.target.value)} /><div className="flex gap-2"><button className="rounded-lg bg-[#ff8a2b] px-4 py-2 text-sm font-semibold" onClick={createPoll}>Publish poll</button><button className="rounded-lg border px-4 py-2 text-sm" onClick={() => setShowPollForm(false)}>Cancel</button></div></div>}
@@ -566,15 +575,7 @@ export default function Home() {
           </div>;
         })}{!polls.length && <p className="mt-3 text-sm text-slate-500">No polls yet. Create one to make a group decision.</p>}</div>
       </section>
-      {admin && <section className={card}><h2 className="mb-2 font-semibold">Add a person</h2><input className={input} placeholder="Name" value={memberName} onChange={e => setMemberName(e.target.value)} /><label className="block text-xs text-slate-500">Join date<input className={input} type="date" value={memberJoinDate} onChange={e => setMemberJoinDate(e.target.value)} /></label><button className="mt-2 rounded-lg bg-[#ff8a2b] px-4 py-2 font-semibold" onClick={addMember}>Add person</button></section>}
-      {admin && <section className={card}><h2 className="mb-2 font-semibold">Trip settings</h2><p className="text-sm">{trip.name}</p><p className="text-xs text-slate-500">{trip.origin} → {trip.destination} · {trip.currency}</p><button className="mt-2 rounded-lg border px-3 py-2" onClick={toggleClosed}>{trip.closed ? "Reopen trip" : "Close trip and lock expenses"}</button></section>}
-    </>}
 
-    {tab === "notifications" && <>
-      <section className="m-3 overflow-hidden rounded-2xl bg-gradient-to-br from-[#17114f] via-[#241c7a] to-[#5144ad] p-5 text-white shadow-lg">
-        <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-[#ffbd87]">TRIP ACTIVITY</p><h2 className="mt-1 font-serif text-2xl">Your group, in the loop.</h2><p className="mt-1 text-sm text-white/75">{unreadCount ? `${unreadCount} unread update${unreadCount === 1 ? "" : "s"}` : "You're all caught up."}</p>
-        <button onClick={markNotificationsRead} className="mt-3 rounded-lg border border-white/30 bg-white/10 px-3 py-2 text-xs font-semibold">Mark all as read</button>
-      </section>
       {notifications.map(n => <section className={`${card} ${!readNotificationIds.includes(n.id) ? "border-l-4 border-l-[#ff8a2b]" : ""}`} key={n.id}>
         <div className="flex items-start gap-3"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#fff1e5] text-lg">{n.kind === "approval" ? "🛡️" : n.kind === "poll" ? "🗳️" : n.kind === "expense" ? "💸" : n.kind === "itinerary" ? "🗺️" : "🔔"}</span><div className="min-w-0 flex-1"><div className="flex items-start gap-2"><b className="flex-1 text-sm">{n.title}</b>{!readNotificationIds.includes(n.id) && <span className="mt-1 h-2 w-2 rounded-full bg-[#ff8a2b]" />}</div><p className="mt-1 text-sm text-slate-600">{n.body}</p><p className="mt-2 text-[10px] text-slate-400">{new Date(n.created_at).toLocaleString()}</p></div></div>
       </section>)}
