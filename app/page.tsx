@@ -120,6 +120,24 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Keep every device viewing this trip in sync with database changes.
+  useEffect(() => {
+    if (!trip?.id) return;
+    const tripId = trip.id;
+    const memberId = me?.id;
+    const channel = supabase
+      .channel(`tripsplit-live-${tripId}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "trips", filter: `id=eq.${tripId}` }, () => { void loadTrip(tripId, memberId); })
+      .on("postgres_changes", { event: "*", schema: "public", table: "members", filter: `trip_id=eq.${tripId}` }, () => { void loadTrip(tripId, memberId); })
+      .on("postgres_changes", { event: "*", schema: "public", table: "stops", filter: `trip_id=eq.${tripId}` }, () => { void loadTrip(tripId, memberId); })
+      .on("postgres_changes", { event: "*", schema: "public", table: "expenses", filter: `trip_id=eq.${tripId}` }, () => { void loadTrip(tripId, memberId); })
+      .on("postgres_changes", { event: "*", schema: "public", table: "expense_shares" }, () => { void loadTrip(tripId, memberId); })
+      .subscribe();
+    return () => { void supabase.removeChannel(channel); };
+    // loadTrip is intentionally kept out of dependencies: the channel is scoped to this trip.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trip?.id, me?.id]);
+
   async function createTrip() {
     if (!tripName.trim() || !origin.trim() || !destination.trim() || !yourName.trim() || !startDate || !endDate) {
       setError("Please complete all trip details."); return;
@@ -337,16 +355,16 @@ export default function Home() {
     { id: "route", label: "🗺️ Route" }, { id: "expenses", label: "💸 Expenses" },
     { id: "people", label: "👥 People" }, { id: "summary", label: "📊 Summary" },
   ];
-  const card = "m-3 rounded-xl border border-[#e3e1f0] bg-white p-4 shadow-sm";
+  const card = "m-3 rounded-2xl border border-[#e3e1f0] bg-white p-4 shadow-[0_8px_24px_rgba(36,28,122,0.045)]";
   const input = "w-full rounded-lg border border-[#dcd9eb] bg-[#f8f7fc] p-2 text-sm text-[#17143a]";
   const names = (id: string) => members.find(m => m.id === id)?.name || "Unknown";
   const sortedExpenses = [...expenses].sort((a, b) => b.spent_on.localeCompare(a.spent_on));
 
-  return <main className="min-h-screen bg-[#f4f3fa] pb-24 text-[#17143a]">
+  return <main className="min-h-screen bg-[#f4f3fa] pb-24 font-[Georgia,serif] text-[#17143a]">
     <header className="border-b-4 border-[#ff8a2b] bg-[#241c7a] p-4 text-white">
-      <div className="flex items-center justify-between gap-2"><h1 className="text-xl font-serif">🧭 {trip.name}</h1><button className="rounded-lg border border-white/40 px-3 py-2 text-sm" onClick={refresh}>Refresh</button></div>
+      <div className="flex items-center justify-between gap-2"><h1 className="text-xl font-serif tracking-wide">🧭 {trip.name}</h1><div className="flex items-center gap-2">{admin && <button className="rounded-lg border border-white/50 px-3 py-2 text-xs font-semibold hover:bg-white/10" onClick={toggleClosed}>{trip.closed ? "Reopen trip" : "Close trip"}</button>}<button aria-label="Refresh trip" className="rounded-lg border border-white/40 px-3 py-2 text-sm" onClick={refresh}>↻</button></div></div>
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-white/80">
-        <span>{trip.start_date} to {trip.end_date} · {trip.currency}{trip.closed ? " · Closed" : ""}</span>
+        <span>{trip.start_date} to {trip.end_date} · {trip.currency}{trip.closed ? " · Closed" : ""} · Live sync on</span>
         <span>{me.name} · {me.role}</span>
       </div>
       <div className="mt-2 flex items-center gap-2 text-xs"><span>Join code: <b className="select-all tracking-widest">{trip.join_code}</b></span><button className="rounded border border-white/40 px-2 py-1" onClick={() => { void navigator.clipboard?.writeText(trip.join_code); setNotice("Join code copied."); }}>Copy</button><button className="ml-auto underline" onClick={() => { localStorage.removeItem("tripsplit-last-trip"); setTrip(null); setMe(null); setScreen("home"); }}>Switch trip</button></div>
@@ -366,11 +384,22 @@ export default function Home() {
         <select className={input} value={stopMode} onChange={e => setStopMode(e.target.value)}>{Object.entries(modes).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
         <div className="mt-2 flex gap-2"><button className="rounded-lg bg-[#ff8a2b] px-4 py-2 font-semibold" onClick={saveStop}>Save stop</button><button className="rounded-lg border px-4 py-2" onClick={() => { setStopName(""); setEditingStop(null); }}>Cancel</button></div>
       </section>}
-      {stops.map((s, i) => <section className={`${card} border-l-4 border-l-[#ff8a2b]`} key={s.id}>
-        <div className="flex items-center gap-2"><span className="text-xs text-slate-500">{i === 0 ? "START" : i === stops.length - 1 ? "DESTINATION" : `STOP ${i}`}</span><span className="flex-1" /><button disabled={trip.closed || i === 0} onClick={() => moveStop(i, -1)}>↑</button><button disabled={trip.closed || i === stops.length - 1} onClick={() => moveStop(i, 1)}>↓</button><button disabled={trip.closed} onClick={() => beginEditStop(s)}>✎</button><button disabled={trip.closed} onClick={() => deleteStop(s.id)}>✕</button></div>
-        <h3 className="mt-1 text-lg font-serif">{s.name}</h3><p className="text-xs text-slate-500">{s.arrive_at ? `Arrive ${new Date(s.arrive_at).toLocaleString()}` : "No arrival set"}{s.depart_at ? ` · Leave ${new Date(s.depart_at).toLocaleString()}` : ""}</p>
-        {s.notes && <p className="mt-2 text-sm">{s.notes}</p>}{s.mode_to_next && <p className="mt-2 text-xs text-slate-500">Next leg: {modes[s.mode_to_next] || s.mode_to_next}</p>}
-      </section>)}
+      <section className="mx-3 my-4 rounded-2xl border border-[#e3e1f0] bg-white p-4 shadow-sm">
+        <div className="mb-4 flex items-center justify-between"><div><p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-[#8b86a8]">Your journey</p><h2 className="mt-1 font-serif text-xl text-[#241c7a]">The route itinerary</h2></div><span className="rounded-full bg-[#fff1e5] px-3 py-1 text-xs font-semibold text-[#b85b12]">{stops.length} {stops.length === 1 ? "stop" : "stops"}</span></div>
+        <div className="relative">
+          <div className="absolute bottom-7 left-[15px] top-7 w-px bg-gradient-to-b from-[#ff8a2b] via-[#c9c4e6] to-[#241c7a]" />
+          <div className="relative flex gap-3 pb-5"><div className="z-10 mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#241c7a] text-sm text-white shadow">⌂</div><div className="min-w-0 flex-1 rounded-xl bg-[#f7f6fc] p-3"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#716b91]">Starting point</p><h3 className="mt-1 font-serif text-lg text-[#241c7a]">{trip.origin}</h3><p className="mt-1 text-xs text-slate-500">Journey begins here</p></div></div>
+          {stops.map((s, i) => <div className="relative flex gap-3 pb-5" key={s.id}>
+            <div className="z-10 mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 border-[#ff8a2b] bg-white text-xs font-bold text-[#b85b12] shadow-sm">{i + 1}</div>
+            <div className="min-w-0 flex-1 rounded-xl border border-[#e9e6f3] bg-white p-3">
+              <div className="flex items-center gap-2"><span className="text-[10px] font-bold uppercase tracking-[0.15em] text-[#8b86a8]">Stop {i + 1}</span><span className="flex-1" /><button aria-label="Move stop up" className="px-1 text-slate-500 disabled:opacity-30" disabled={trip.closed || i === 0} onClick={() => moveStop(i, -1)}>↑</button><button aria-label="Move stop down" className="px-1 text-slate-500 disabled:opacity-30" disabled={trip.closed || i === stops.length - 1} onClick={() => moveStop(i, 1)}>↓</button><button aria-label="Edit stop" className="px-1 text-slate-500 disabled:opacity-30" disabled={trip.closed} onClick={() => beginEditStop(s)}>✎</button><button aria-label="Delete stop" className="px-1 text-slate-500 disabled:opacity-30" disabled={trip.closed} onClick={() => deleteStop(s.id)}>×</button></div>
+              <h3 className="mt-1 font-serif text-lg text-[#241c7a]">{s.name}</h3><p className="mt-1 text-xs leading-relaxed text-slate-500">{s.arrive_at ? `Arrive ${new Date(s.arrive_at).toLocaleString()}` : "Arrival time not set"}{s.depart_at ? ` · Leave ${new Date(s.depart_at).toLocaleString()}` : ""}</p>
+              {s.notes && <p className="mt-2 rounded-lg bg-[#f8f7fc] p-2 text-sm leading-relaxed text-[#514d69]">{s.notes}</p>}{s.mode_to_next && <p className="mt-2 inline-flex rounded-full bg-[#fff1e5] px-2.5 py-1 text-[11px] font-medium text-[#a65312]">{modes[s.mode_to_next] || s.mode_to_next} to next stop</p>}
+            </div>
+          </div>)}
+          <div className="relative flex gap-3"><div className="z-10 mt-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#ff8a2b] text-sm text-white shadow">✦</div><div className="min-w-0 flex-1 rounded-xl bg-[#f7f6fc] p-3"><p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#716b91]">Final destination</p><h3 className="mt-1 font-serif text-lg text-[#241c7a]">{trip.destination}</h3><p className="mt-1 text-xs text-slate-500">End of your planned journey</p></div></div>
+        </div>
+      </section>
     </>}
 
     {tab === "expenses" && <>
