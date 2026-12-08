@@ -21,7 +21,10 @@ type Expense = {
   category: string; spent_on: string; paid_by: string; split_type: string;
 };
 type Share = { expense_id: string; member_id: string; share_paise: number };
-type Tab = "route" | "expenses" | "people" | "summary";
+type Notification = { id: string; trip_id: string; actor_id: string | null; title: string; body: string; kind: string; created_at: string };
+type Poll = { id: string; trip_id: string; question: string; options: string[]; created_by: string; created_at: string };
+type PollVote = { id: string; poll_id: string; member_id: string; option_index: number };
+type Tab = "route" | "expenses" | "people" | "notifications" | "summary";
 
 const currencySymbols: Record<string, string> = { INR: "₹", USD: "$", EUR: "€", GBP: "£" };
 const modes: Record<string, string> = {
@@ -43,6 +46,13 @@ export default function Home() {
   const [stops, setStops] = useState<Stop[]>([]);
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [shares, setShares] = useState<Share[]>([]);
+  const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [polls, setPolls] = useState<Poll[]>([]);
+  const [pollVotes, setPollVotes] = useState<PollVote[]>([]);
+  const [readNotificationIds, setReadNotificationIds] = useState<string[]>([]);
+  const [pollQuestion, setPollQuestion] = useState("");
+  const [pollOptionsText, setPollOptionsText] = useState("");
+  const [showPollForm, setShowPollForm] = useState(false);
   const [me, setMe] = useState<Member | null>(null);
   const [tab, setTab] = useState<Tab>("route");
   const [busy, setBusy] = useState(false);
@@ -91,30 +101,45 @@ export default function Home() {
 }, []);
 
   const admin = me?.role === "admin";
+  const unreadCount = notifications.filter(n => !readNotificationIds.includes(n.id)).length;
+  const tripEnded = trip ? (trip.closed || trip.end_date < today()) : false;
   const fmt = (v: number) => money(v, trip?.currency || "INR");
 
   async function loadTrip(tripId: string, memberId?: string) {
     setBusy(true); setError("");
-    const [t, m, s, e] = await Promise.all([
+    const [t, m, s, e, n, p] = await Promise.all([
       supabase.from("trips").select("*").eq("id", tripId).single(),
       supabase.from("members").select("*").eq("trip_id", tripId).order("joined_on"),
       supabase.from("stops").select("*").eq("trip_id", tripId).order("position"),
       supabase.from("expenses").select("*").eq("trip_id", tripId).order("spent_on", { ascending: false }),
+      supabase.from("trip_notifications").select("*").eq("trip_id", tripId).order("created_at", { ascending: false }).limit(100),
+      supabase.from("trip_polls").select("*").eq("trip_id", tripId).order("created_at", { ascending: false }),
     ]);
-    const issue = t.error || m.error || s.error || e.error;
+    const issue = t.error || m.error || s.error || e.error || n.error || p.error;
     if (issue) { setError(issue.message); setBusy(false); return; }
     const loadedTrip = t.data as Trip;
     const loadedMembers = (m.data || []) as Member[];
     const loadedExpenses = (e.data || []) as Expense[];
     setTrip(loadedTrip); setMembers(loadedMembers); setStops((s.data || []) as Stop[]); setExpenses(loadedExpenses);
+    setNotifications((n.data || []) as Notification[]);
+    setPolls((p.data || []) as Poll[]);
     const foundMe = loadedMembers.find(x => x.id === memberId) || loadedMembers.find(x => x.id === localStorage.getItem(`tripsplit-member-${tripId}`));
     setMe(foundMe || null);
+    if (foundMe) {
+      try { setReadNotificationIds(JSON.parse(localStorage.getItem(`tripsplit-read-${tripId}-${foundMe.id}`) || "[]")); }
+      catch { setReadNotificationIds([]); }
+    }
     if (foundMe) localStorage.setItem(`tripsplit-member-${tripId}`, foundMe.id);
     if (loadedExpenses.length) {
       const ids = loadedExpenses.map(x => x.id);
       const sh = await supabase.from("expense_shares").select("*").in("expense_id", ids);
       if (sh.error) setError(sh.error.message); else setShares((sh.data || []) as Share[]);
     } else setShares([]);
+    if ((p.data || []).length) {
+      const pollIds = (p.data || []).map((x: Poll) => x.id);
+      const votes = await supabase.from("trip_poll_votes").select("*").in("poll_id", pollIds);
+      if (votes.error) setError(votes.error.message); else setPollVotes((votes.data || []) as PollVote[]);
+    } else setPollVotes([]);
     setBusy(false); setScreen("home");
   }
 
@@ -137,11 +162,56 @@ export default function Home() {
       .on("postgres_changes", { event: "*", schema: "public", table: "stops", filter: `trip_id=eq.${tripId}` }, () => { void loadTrip(tripId, memberId); })
       .on("postgres_changes", { event: "*", schema: "public", table: "expenses", filter: `trip_id=eq.${tripId}` }, () => { void loadTrip(tripId, memberId); })
       .on("postgres_changes", { event: "*", schema: "public", table: "expense_shares" }, () => { void loadTrip(tripId, memberId); })
+      .on("postgres_changes", { event: "*", schema: "public", table: "trip_notifications", filter: `trip_id=eq.${tripId}` }, () => { void loadTrip(tripId, memberId); })
+      .on("postgres_changes", { event: "*", schema: "public", table: "trip_polls", filter: `trip_id=eq.${tripId}` }, () => { void loadTrip(tripId, memberId); })
+      .on("postgres_changes", { event: "*", schema: "public", table: "trip_poll_votes" }, () => { void loadTrip(tripId, memberId); })
       .subscribe();
     return () => { void supabase.removeChannel(channel); };
     // loadTrip is intentionally kept out of dependencies: the channel is scoped to this trip.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trip?.id, me?.id]);
+
+  async function pushNotification(title: string, body: string, kind = "activity") {
+    if (!trip) return;
+    const result = await supabase.from("trip_notifications").insert({
+      trip_id: trip.id, actor_id: me?.id || null, title, body, kind,
+    });
+    if (result.error) setError(`Action saved, but notification failed: ${result.error.message}`);
+  }
+
+  function markNotificationsRead() {
+    if (!trip || !me) return;
+    const ids = notifications.map(n => n.id);
+    const merged = Array.from(new Set([...readNotificationIds, ...ids]));
+    setReadNotificationIds(merged);
+    localStorage.setItem(`tripsplit-read-${trip.id}-${me.id}`, JSON.stringify(merged));
+  }
+
+  async function createPoll() {
+    if (!trip || !me || !pollQuestion.trim()) { setError("Enter a question for the group."); return; }
+    const options = pollOptionsText.split("\n").map(x => x.trim()).filter(Boolean);
+    if (options.length < 2) { setError("Add at least two options, one per line."); return; }
+    setBusy(true); setError("");
+    const result = await supabase.from("trip_polls").insert({
+      trip_id: trip.id, question: pollQuestion.trim(), options, created_by: me.id,
+    });
+    if (result.error) setError(result.error.message);
+    else {
+      setPollQuestion(""); setPollOptionsText(""); setShowPollForm(false);
+      await pushNotification("New group decision", `${me.name} asked: ${pollQuestion.trim()}`, "poll");
+      await refresh();
+    }
+    setBusy(false);
+  }
+
+  async function votePoll(poll: Poll, optionIndex: number) {
+    if (!me) return;
+    const existing = pollVotes.find(v => v.poll_id === poll.id && v.member_id === me.id);
+    const result = existing
+      ? await supabase.from("trip_poll_votes").update({ option_index: optionIndex }).eq("id", existing.id)
+      : await supabase.from("trip_poll_votes").insert({ poll_id: poll.id, member_id: me.id, option_index: optionIndex });
+    if (result.error) setError(result.error.message); else await refresh();
+  }
 
   async function createTrip() {
     if (!tripName.trim() || !origin.trim() || !destination.trim() || !yourName.trim() || !startDate || !endDate) {
@@ -178,6 +248,11 @@ export default function Home() {
     if (member.error) { setError(member.error.message); setBusy(false); return; }
     localStorage.setItem("tripsplit-last-trip", t.id);
     await loadTrip(t.id, (member.data as Member).id);
+    if ((member.data as Member).status === "pending") {
+      await supabase.from("trip_notifications").insert({ trip_id: t.id, actor_id: (member.data as Member).id, title: `${yourName.trim()} requested to join`, body: "An admin needs to review this request.", kind: "approval" });
+    } else {
+      await supabase.from("trip_notifications").insert({ trip_id: t.id, actor_id: (member.data as Member).id, title: "New group member", body: `${yourName.trim()} joined the trip.`, kind: "member" });
+    }
     setNotice((member.data as Member).status === "pending"
       ? `Your request to join ${t.name} is awaiting admin approval.`
       : `You joined ${t.name}.`);
@@ -200,7 +275,7 @@ export default function Home() {
       ? await supabase.from("stops").update(payload).eq("id", editingStop)
       : await supabase.from("stops").insert(payload);
     if (result.error) setError(result.error.message);
-    else { setStopName(""); setStopArrive(""); setStopDepart(""); setStopNotes(""); setEditingStop(null); setShowStopForm(false); await refresh(); }
+    else { await pushNotification(editingStop ? "Itinerary updated" : "New stop added", `${stopName.trim()} ${editingStop ? "was updated" : "was added"} to the route.`, "itinerary"); setStopName(""); setStopArrive(""); setStopDepart(""); setStopNotes(""); setEditingStop(null); setShowStopForm(false); await refresh(); }
     setBusy(false);
   }
 
@@ -262,7 +337,7 @@ export default function Home() {
     }));
     const sh = await supabase.from("expense_shares").insert(rows);
     if (sh.error) setError(`Expense saved, but shares failed: ${sh.error.message}`);
-    else { setShowExpenseForm(false); await refresh(); }
+    else { await pushNotification("New expense added", `${expenseTitle.trim()} · ${fmt(amount)}`, "expense"); setShowExpenseForm(false); await refresh(); }
     setBusy(false);
   }
 
@@ -278,7 +353,7 @@ export default function Home() {
     if (!trip || !memberName.trim()) return;
     setBusy(true);
     const r = await supabase.from("members").insert({
-      trip_id: trip.id, name: memberName.trim(), role: "member", joined_on: memberJoinDate,
+      trip_id: trip.id, name: memberName.trim(), role: "member", joined_on: memberJoinDate, status: "approved",
     });
     if (r.error) setError(r.error.message); else { setMemberName(""); await refresh(); }
     setBusy(false);
@@ -296,7 +371,10 @@ export default function Home() {
 
   async function approveMember(m: Member, status: "approved" | "rejected") {
     const r = await supabase.from("members").update({ status }).eq("id", m.id);
-    if (r.error) setError(r.error.message); else await refresh();
+    if (r.error) setError(r.error.message); else {
+      await supabase.from("trip_notifications").insert({ trip_id: trip?.id, actor_id: me?.id, title: `Join request ${status}`, body: `${m.name}'s request was ${status}.`, kind: "approval" });
+      await refresh();
+    }
   }
 
   async function setJoinMode(mode: "auto" | "approval") {
@@ -317,7 +395,10 @@ export default function Home() {
   async function toggleClosed() {
     if (!trip) return;
     const r = await supabase.from("trips").update({ closed: !trip.closed }).eq("id", trip.id);
-    if (r.error) setError(r.error.message); else await refresh();
+    if (r.error) setError(r.error.message); else {
+      await supabase.from("trip_notifications").insert({ trip_id: trip.id, actor_id: me?.id, title: trip.closed ? "Trip reopened" : "Trip finished", body: trip.closed ? "The trip is open for updates again." : "The final trip summary is ready for everyone.", kind: "trip" });
+      await refresh();
+    }
   }
 
   const report = useMemo(() => {
@@ -385,7 +466,8 @@ export default function Home() {
 
   const tabItems: { id: Tab; label: string }[] = [
     { id: "route", label: "🗺️ Route" }, { id: "expenses", label: "💸 Expenses" },
-    { id: "people", label: "👥 People" }, { id: "summary", label: "📊 Summary" },
+    { id: "people", label: "👥 People" }, { id: "notifications", label: "🔔 Updates" },
+    { id: "summary", label: "📊 Summary" },
   ];
   const card = "m-3 rounded-2xl border border-[#e3e1f0] bg-white p-4 shadow-[0_8px_24px_rgba(36,28,122,0.045)]";
   const input = "w-full rounded-lg border border-[#dcd9eb] bg-[#f8f7fc] p-2 text-sm text-[#17143a]";
@@ -468,18 +550,57 @@ export default function Home() {
         <div className="mt-2 grid grid-cols-2 gap-2"><label className="text-xs text-slate-500">Joined<input className={input} type="date" disabled={!admin} value={m.joined_on} onChange={e => updateMemberDate(m.id, "joined_on", e.target.value)} /></label><label className="text-xs text-slate-500">Left<input className={input} type="date" disabled={!admin} value={m.left_on || ""} onChange={e => updateMemberDate(m.id, "left_on", e.target.value)} /></label></div>
         {admin && <button className="mt-2 rounded border px-3 py-1 text-sm" onClick={() => toggleAdmin(m)}>Make {m.role === "admin" ? "member" : "admin"}</button>}
       </section>; })}
+      <section className={card}>
+        <div className="flex items-center justify-between gap-2"><div><h2 className="font-semibold">🗳️ Group polls & decisions</h2><p className="mt-1 text-xs text-slate-500">Let everyone vote on plans, places, food and timings.</p></div><button className="rounded-lg bg-[#241c7a] px-3 py-2 text-xs font-semibold text-white" onClick={() => setShowPollForm(v => !v)}>＋ New poll</button></div>
+        {showPollForm && <div className="mt-3 space-y-2"><input className={input} placeholder="Question (e.g. Where should we have dinner?)" value={pollQuestion} onChange={e => setPollQuestion(e.target.value)} /><textarea className={input} rows={4} placeholder={"Option 1\\nOption 2\\nOption 3"} value={pollOptionsText} onChange={e => setPollOptionsText(e.target.value)} /><div className="flex gap-2"><button className="rounded-lg bg-[#ff8a2b] px-4 py-2 text-sm font-semibold" onClick={createPoll}>Publish poll</button><button className="rounded-lg border px-4 py-2 text-sm" onClick={() => setShowPollForm(false)}>Cancel</button></div></div>}
+        <div className="mt-3 space-y-3">{polls.map(poll => {
+          const votes = pollVotes.filter(v => v.poll_id === poll.id);
+          const myVote = votes.find(v => v.member_id === me.id);
+          return <div className="rounded-xl border border-[#e8e5f2] bg-[#faf9fd] p-3" key={poll.id}>
+            <p className="font-semibold">{poll.question}</p><p className="mb-2 mt-1 text-[11px] text-slate-500">{votes.length} vote{votes.length === 1 ? "" : "s"}</p>
+            <div className="space-y-2">{poll.options.map((option, index) => {
+              const count = votes.filter(v => v.option_index === index).length;
+              const pct = votes.length ? Math.round(count / votes.length * 100) : 0;
+              return <button key={`${poll.id}-${index}`} onClick={() => votePoll(poll, index)} className={`w-full rounded-lg border p-2 text-left ${myVote?.option_index === index ? "border-[#ff8a2b] bg-[#fff1e5]" : "bg-white"}`}><div className="flex justify-between gap-2 text-sm"><span>{myVote?.option_index === index ? "✓ " : ""}{option}</span><b>{count}</b></div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100"><div className="h-full rounded-full bg-[#ff8a2b]" style={{ width: `${pct}%` }} /></div></button>;
+            })}</div>
+          </div>;
+        })}{!polls.length && <p className="mt-3 text-sm text-slate-500">No polls yet. Create one to make a group decision.</p>}</div>
+      </section>
       {admin && <section className={card}><h2 className="mb-2 font-semibold">Add a person</h2><input className={input} placeholder="Name" value={memberName} onChange={e => setMemberName(e.target.value)} /><label className="block text-xs text-slate-500">Join date<input className={input} type="date" value={memberJoinDate} onChange={e => setMemberJoinDate(e.target.value)} /></label><button className="mt-2 rounded-lg bg-[#ff8a2b] px-4 py-2 font-semibold" onClick={addMember}>Add person</button></section>}
       {admin && <section className={card}><h2 className="mb-2 font-semibold">Trip settings</h2><p className="text-sm">{trip.name}</p><p className="text-xs text-slate-500">{trip.origin} → {trip.destination} · {trip.currency}</p><button className="mt-2 rounded-lg border px-3 py-2" onClick={toggleClosed}>{trip.closed ? "Reopen trip" : "Close trip and lock expenses"}</button></section>}
     </>}
 
+    {tab === "notifications" && <>
+      <section className="m-3 overflow-hidden rounded-2xl bg-gradient-to-br from-[#17114f] via-[#241c7a] to-[#5144ad] p-5 text-white shadow-lg">
+        <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-[#ffbd87]">TRIP ACTIVITY</p><h2 className="mt-1 font-serif text-2xl">Your group, in the loop.</h2><p className="mt-1 text-sm text-white/75">{unreadCount ? `${unreadCount} unread update${unreadCount === 1 ? "" : "s"}` : "You're all caught up."}</p>
+        <button onClick={markNotificationsRead} className="mt-3 rounded-lg border border-white/30 bg-white/10 px-3 py-2 text-xs font-semibold">Mark all as read</button>
+      </section>
+      {notifications.map(n => <section className={`${card} ${!readNotificationIds.includes(n.id) ? "border-l-4 border-l-[#ff8a2b]" : ""}`} key={n.id}>
+        <div className="flex items-start gap-3"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#fff1e5] text-lg">{n.kind === "approval" ? "🛡️" : n.kind === "poll" ? "🗳️" : n.kind === "expense" ? "💸" : n.kind === "itinerary" ? "🗺️" : "🔔"}</span><div className="min-w-0 flex-1"><div className="flex items-start gap-2"><b className="flex-1 text-sm">{n.title}</b>{!readNotificationIds.includes(n.id) && <span className="mt-1 h-2 w-2 rounded-full bg-[#ff8a2b]" />}</div><p className="mt-1 text-sm text-slate-600">{n.body}</p><p className="mt-2 text-[10px] text-slate-400">{new Date(n.created_at).toLocaleString()}</p></div></div>
+      </section>)}
+      {!notifications.length && <div className="m-3 rounded-2xl border border-dashed border-[#d8d4e8] bg-white p-8 text-center"><div className="text-3xl">🔔</div><h3 className="mt-2 font-semibold">No updates yet</h3><p className="mt-1 text-sm text-slate-500">Group activity, approvals and decisions will appear here.</p></div>}
+    </>}
+
     {tab === "summary" && <>
-      <section className={card}><b>{trip.closed ? "🔒 Trip closed: final report" : "Report preview"}</b><p className="mt-1 text-xs text-slate-500">{trip.closed ? "Expenses are locked." : "The trip is open. The admin can close it when finished."}</p>{admin && <button className="mt-3 rounded-lg bg-[#ff8a2b] px-4 py-2 font-semibold" onClick={toggleClosed}>{trip.closed ? "Reopen trip" : "Close trip"}</button>}</section>
+      <section className={card}><b>{tripEnded ? "🏁 Your trip is complete — the final story" : "📊 Live trip analytics"}</b><p className="mt-1 text-xs text-slate-500">{tripEnded ? "The trip summary and analytics are available to everyone in the group." : `Trip dates: ${trip.start_date} – ${trip.end_date}. This report updates as your group spends.`}</p>{admin && !trip.closed && <button className="mt-3 rounded-lg bg-[#ff8a2b] px-4 py-2 font-semibold" onClick={toggleClosed}>Finish trip & lock expenses</button>}{admin && trip.closed && <button className="mt-3 rounded-lg border px-4 py-2" onClick={toggleClosed}>Reopen trip</button>}</section>
+      <section className="m-3 overflow-hidden rounded-2xl bg-gradient-to-br from-[#17114f] via-[#241c7a] to-[#5144ad] p-5 text-white shadow-lg">
+        <p className="text-[10px] font-bold uppercase tracking-[0.22em] text-[#ffbd87]">TRIP RECAP</p>
+        <h2 className="mt-1 font-serif text-2xl">{trip.name}</h2>
+        <p className="mt-1 text-sm text-white/75">{trip.origin} → {trip.destination}</p>
+        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="rounded-xl bg-white/10 p-3"><p className="text-[10px] text-white/65">Total spent</p><b className="mt-1 block text-lg">{fmt(report.total)}</b></div>
+          <div className="rounded-xl bg-white/10 p-3"><p className="text-[10px] text-white/65">Travellers</p><b className="mt-1 block text-lg">{members.filter(m => m.status === "approved").length}</b></div>
+          <div className="rounded-xl bg-white/10 p-3"><p className="text-[10px] text-white/65">Stops</p><b className="mt-1 block text-lg">{stops.length}</b></div>
+          <div className="rounded-xl bg-white/10 p-3"><p className="text-[10px] text-white/65">Expenses</p><b className="mt-1 block text-lg">{expenses.length}</b></div>
+        </div>
+        <p className="mt-3 text-xs text-white/70">{tripEnded ? "Your trip is complete. Every approved member can view this recap and the detailed analytics below." : "Your live trip recap. Detailed spending analytics and settlements are below."}</p>
+      </section>
       <section className={card}><p className="text-xs text-slate-500">Total trip cost</p><h2 className="text-2xl font-semibold">{fmt(report.total)}</h2></section>
       <section className={card}><b>Paid vs consumed</b><div className="mt-2 overflow-x-auto"><table className="w-full text-right text-sm"><thead><tr className="border-b text-xs text-slate-500"><th className="py-2 text-left">Person</th><th>Paid</th><th>Consumed</th><th>Net</th></tr></thead><tbody>{members.map(m => <tr className="border-b" key={m.id}><td className="py-2 text-left">{m.name}</td><td>{fmt(report.paid[m.id] || 0)}</td><td>{fmt(report.owed[m.id] || 0)}</td><td>{fmt(report.net[m.id] || 0)}</td></tr>)}</tbody></table></div></section>
       <section className={card}><b>Spending by category</b>{Object.entries(report.cat).sort((a, b) => b[1] - a[1]).map(([k, v]) => <div className="my-2" key={k}><div className="flex justify-between text-sm"><span>{categories[k] || k}</span><b>{fmt(v)}</b></div><div className="h-2 overflow-hidden rounded bg-slate-100"><div className="h-full bg-[#ff8a2b]" style={{ width: `${Math.round(v / Math.max(1, report.total) * 100)}%` }} /></div></div>)}{!Object.keys(report.cat).length && <p className="mt-2 text-sm text-slate-500">No expenses yet.</p>}</section>
       <section className={card}><b>Spending by day</b>{Object.entries(report.day).sort((a, b) => a[0].localeCompare(b[0])).map(([d, v]) => <div className="my-2 flex justify-between text-sm" key={d}><span>{d}</span><b>{fmt(v)}</b></div>)}{!Object.keys(report.day).length && <p className="mt-2 text-sm text-slate-500">No expenses yet.</p>}</section>
       <section className={card}><b>Who pays whom</b>{report.settlements.length ? report.settlements.map((x, i) => <div className="flex items-center gap-2 border-b py-2 text-sm" key={i}><b>{names(x.from)}</b><span>pays</span><b>{names(x.to)}</b><span className="flex-1" /><b>{fmt(x.amount)}</b></div>) : <p className="mt-2 text-sm text-slate-500">Everyone is settled.</p>}</section>
     </>}
-    <nav className="fixed bottom-0 left-0 right-0 flex border-t bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur">{tabItems.map(item => <button key={item.id} onClick={() => setTab(item.id)} className={`flex-1 border-0 py-3 text-xs ${tab === item.id ? "font-bold text-[#ff8a2b] shadow-[inset_0_3px_#ff8a2b]" : "text-slate-600"}`}>{item.label}</button>)}</nav>
+    <nav className="fixed bottom-0 left-0 right-0 flex border-t border-[#e8e5f2] bg-white/95 pb-[env(safe-area-inset-bottom)] shadow-[0_-8px_24px_rgba(36,28,122,0.06)] backdrop-blur">{tabItems.map(item => <button key={item.id} onClick={() => { setTab(item.id); if (item.id === "notifications") markNotificationsRead(); }} className={`relative flex-1 border-0 py-3 text-[11px] sm:text-xs ${tab === item.id ? "font-bold text-[#ff8a2b] shadow-[inset_0_3px_#ff8a2b]" : "text-slate-600"}`}><span>{item.label}</span>{item.id === "notifications" && unreadCount > 0 && <span className="absolute right-1/2 top-1 ml-3 flex h-4 min-w-4 translate-x-4 items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-bold text-white">{unreadCount > 9 ? "9+" : unreadCount}</span>}</button>)}</nav>
   </main>;
 }
