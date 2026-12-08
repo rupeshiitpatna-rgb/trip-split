@@ -1,62 +1,420 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { supabase } from "@/lib/supabase";
 
-type Trip = { id:string; name:string; origin:string; destination:string; start_date:string; end_date:string; currency:string; join_code:string; status:string; admin_user_id:string };
-type Person = { id:string; trip_id:string; user_id:string|null; name:string; role:string; joined_on:string; left_on:string|null };
-type Stop = { id:string; trip_id:string; sort_order:number; name:string; arrival_date:string; arrival_time:string; leave_date:string|null; leave_time:string|null; notes:string|null; travel_to_next:string|null };
-type Expense = { id:string; trip_id:string; title:string; amount:number; category:string; expense_date:string; paid_by_member_id:string; split_mode:string; created_by:string; shares?:Share[] };
-type Share = { id:string; expense_id:string; member_id:string; amount:number };
-type Tab = "route"|"expenses"|"people"|"summary";
-const today = () => new Date().toISOString().slice(0,10);
-const money = (n:number,currency:string) => new Intl.NumberFormat("en-IN",{style:"currency",currency,maximumFractionDigits:2}).format(Number(n||0));
-const categories = ["🍽️ food","🏨 stay","🚕 transport","🎟️ activities","🛍️ shopping","☕ other"];
-const currencies = ["INR","USD","EUR","GBP","AED","SGD","THB","JPY"];
+type Trip = {
+  id: string; name: string; origin: string; destination: string;
+  start_date: string; end_date: string; currency: string; join_code: string; closed: boolean;
+};
+type Member = {
+  id: string; trip_id: string; name: string; role: string; joined_on: string; left_on: string | null;
+};
+type Stop = {
+  id: string; trip_id: string; position: number; name: string;
+  arrive_at: string | null; depart_at: string | null; notes: string | null; mode_to_next: string | null;
+};
+type Expense = {
+  id: string; trip_id: string; title: string; amount_paise: number;
+  category: string; spent_on: string; paid_by: string; split_type: string;
+};
+type Share = { expense_id: string; member_id: string; share_paise: number };
+type Tab = "route" | "expenses" | "people" | "summary";
 
-export default function Home(){
- const [ready,setReady]=useState(false),[userId,setUserId]=useState(""),[trips,setTrips]=useState<Trip[]>([]),[trip,setTrip]=useState<Trip|null>(null),[people,setPeople]=useState<Person[]>([]),[stops,setStops]=useState<Stop[]>([]),[expenses,setExpenses]=useState<Expense[]>([]),[shares,setShares]=useState<Share[]>([]),[tab,setTab]=useState<Tab>("route"),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
- const [tripForm,setTripForm]=useState({name:"",origin:"",destination:"",start_date:today(),end_date:today(),currency:"INR",admin_name:""});
- const [joinForm,setJoinForm]=useState({code:"",name:""});
- const [personName,setPersonName]=useState("");
- const [expenseOpen,setExpenseOpen]=useState(false),[expenseForm,setExpenseForm]=useState({title:"",amount:"",category:categories[0],expense_date:today(),paid_by_member_id:"",split_mode:"equal",selected:[] as string[],exact:{} as Record<string,string>});
- const [stopForm,setStopForm]=useState({name:"",arrival_date:today(),arrival_time:"09:00",leave_date:"",leave_time:"",notes:"",travel_to_next:"🚆 Train"});
- const [editingStopId,setEditingStopId]=useState<string|null>(null),[insertAfter,setInsertAfter]=useState<number|null>(null);
- const [editingTrip,setEditingTrip]=useState(false);
- const [personJoined,setPersonJoined]=useState(today());
- const currentPerson=useMemo(()=>people.find(p=>p.user_id===userId)??null,[people,userId]);
- const admin=!!currentPerson&&currentPerson.role==="admin";
- const sharesByExpense=useMemo(()=>{const m=new Map<string,Share[]>();for(const s of shares){m.set(s.expense_id,[...(m.get(s.expense_id)||[]),s]);}return m;},[shares]);
- const refreshTrips=useCallback(async(uid:string)=>{if(!supabase)return;const {data:ms,error:e}=await supabase.from("trip_members").select("trip_id").eq("user_id",uid);if(e)throw e;const ids=[...new Set((ms||[]).map(x=>x.trip_id))];if(!ids.length){setTrips([]);setTrip(null);return;}const {data,error:te}=await supabase.from("trips").select("*").in("id",ids).order("created_at",{ascending:false});if(te)throw te;setTrips((data||[]) as Trip[]);if(trip){const next=(data||[]).find(t=>t.id===trip.id) as Trip|undefined;if(next)setTrip(next);else setTrip(null);}},[trip]);
- const refreshTrip=useCallback(async(t:Trip)=>{if(!supabase)return;const [p,r,e]=await Promise.all([supabase.from("trip_members").select("*").eq("trip_id",t.id).order("created_at"),supabase.from("route_stops").select("*").eq("trip_id",t.id).order("sort_order"),supabase.from("expenses").select("*").eq("trip_id",t.id).order("expense_date",{ascending:false})]);if(p.error)throw p.error;if(r.error)throw r.error;if(e.error)throw e.error;const es=(e.data||[]) as Expense[];const sh=es.length?await supabase.from("expense_shares").select("*").in("expense_id",es.map(x=>x.id)):({data:[] as Share[],error:null});if(sh.error)throw sh.error;setPeople((p.data||[]) as Person[]);setStops((r.data||[]) as Stop[]);setExpenses(es);setShares((sh.data||[]) as Share[]);setTrip(t);setTrips(old=>old.some(x=>x.id===t.id)?old.map(x=>x.id===t.id?t:x):[t,...old]);},[]);
- useEffect(()=>{let active=true;(async()=>{if(!supabase){setError("Supabase configuration is missing. Add your project URL and publishable key to .env.local.");setReady(true);return;}try{let {data:{session}}=await supabase.auth.getSession();if(!session){const {data,error:e}=await supabase.auth.signInAnonymously();if(e)throw e;session=data.session;}if(!active)return;const uid=session?.user.id;if(!uid)throw new Error("Could not create a device identity.");setUserId(uid);await refreshTrips(uid);}catch(e:unknown){setError(e instanceof Error?e.message:"Could not connect to Supabase.");}finally{if(active)setReady(true);}})();return()=>{active=false};},[]);
- useEffect(()=>{if(trip&&userId)refreshTrip(trip).catch((e:unknown)=>setError(e instanceof Error?e.message:"Could not refresh trip."));},[trip?.id]);
- useEffect(()=>{const client=supabase;if(!trip||!client)return;const channel=client.channel(`trip-${trip.id}`).on("postgres_changes",{event:"*",schema:"public",table:"trip_members",filter:`trip_id=eq.${trip.id}`},()=>refreshTrip(trip)).on("postgres_changes",{event:"*",schema:"public",table:"route_stops",filter:`trip_id=eq.${trip.id}`},()=>refreshTrip(trip)).on("postgres_changes",{event:"*",schema:"public",table:"expenses",filter:`trip_id=eq.${trip.id}`},()=>refreshTrip(trip)).on("postgres_changes",{event:"*",schema:"public",table:"expense_shares"},()=>refreshTrip(trip)).subscribe();return()=>{client.removeChannel(channel);};},[trip?.id]);
- const run=async(fn:()=>Promise<void>)=>{setBusy(true);setError("");setNotice("");try{await fn();}catch(e:unknown){setError(e instanceof Error?e.message:"Something went wrong.");}finally{setBusy(false);}};
- const createTrip=()=>run(async()=>{if(!supabase)throw new Error("Supabase is not configured.");if(!tripForm.name.trim()||!tripForm.origin.trim()||!tripForm.destination.trim()||!tripForm.admin_name.trim())throw new Error("Fill in trip name, both locations and your name.");const {data,error:e}=await supabase.rpc("create_trip",{p_name:tripForm.name.trim(),p_origin:tripForm.origin.trim(),p_destination:tripForm.destination.trim(),p_start_date:tripForm.start_date,p_end_date:tripForm.end_date,p_currency:tripForm.currency,p_admin_name:tripForm.admin_name.trim()});if(e)throw e;const {data:{session}}=await supabase.auth.getSession();if(!session)throw new Error("Please refresh and try again.");const {data:t,error:te}=await supabase.from("trips").select("*").eq("id",data).single();if(te)throw te;await refreshTrip(t as Trip);setTripForm({name:"",origin:"",destination:"",start_date:today(),end_date:today(),currency:"INR",admin_name:""});setNotice("Trip created! Share the join code with your friends.");setTab("route");});
- const joinTrip=()=>run(async()=>{if(!supabase)throw new Error("Supabase is not configured.");if(!joinForm.code.trim()||!joinForm.name.trim())throw new Error("Enter the join code and your name.");const {data,error:e}=await supabase.rpc("join_trip",{p_join_code:joinForm.code.trim().toUpperCase(),p_name:joinForm.name.trim()});if(e)throw e;const {data:t,error:te}=await supabase.from("trips").select("*").eq("id",data).single();if(te)throw te;await refreshTrip(t as Trip);setJoinForm({code:"",name:""});setNotice("You joined the trip successfully.");setTab("route");});
- const addPerson=()=>run(async()=>{if(!trip||!personName.trim())throw new Error("Enter the person's name.");const {error:e}=await supabase!.rpc("add_trip_person",{p_trip_id:trip.id,p_name:personName.trim(),p_joined_on:personJoined});if(e)throw e;setPersonName("");await refreshTrip(trip);});
- const updateRole=(p:Person)=>run(async()=>{const {error:e}=await supabase!.rpc("set_member_role",{p_member_id:p.id,p_role:p.role==="admin"?"member":"admin"});if(e)throw e;await refreshTrip(trip!);});
- const updateDates=(p:Person,field:"joined_on"|"left_on",value:string)=>run(async()=>{const {error:e}=await supabase!.rpc("update_member_dates",{p_member_id:p.id,p_joined_on:field==="joined_on"?value:p.joined_on,p_left_on:field==="left_on"?(value||null):p.left_on});if(e)throw e;await refreshTrip(trip!);});
- const addExpense=()=>run(async()=>{if(!trip||!expenseForm.title.trim()||Number(expenseForm.amount)<=0)throw new Error("Enter an expense title and a valid amount.");const chosen=people.filter(p=>expenseForm.selected.includes(p.id));if(!chosen.length)throw new Error("Select at least one person to split this expense.");if(!expenseForm.paid_by_member_id)throw new Error("Choose who paid.");let amounts:number[];if(expenseForm.split_mode==="equal"){const cents=Math.round(Number(expenseForm.amount)*100);const base=Math.floor(cents/chosen.length);let rem=cents-base*chosen.length;amounts=chosen.map(()=>{const v=base+(rem-->0?1:0);return v/100;});}else{amounts=chosen.map(p=>Math.round(Number(expenseForm.exact[p.id]||0)*100)/100);const total=amounts.reduce((a,b)=>a+b,0);if(Math.abs(total-Number(expenseForm.amount))>0.009)throw new Error("Exact split amounts must add up to the expense total.");}const {data:ex,error:e}=await supabase!.from("expenses").insert({trip_id:trip.id,title:expenseForm.title.trim(),amount:Number(expenseForm.amount),category:expenseForm.category,expense_date:expenseForm.expense_date,paid_by_member_id:expenseForm.paid_by_member_id,split_mode:expenseForm.split_mode,created_by:userId}).select("*").single();if(e)throw e;const rows=chosen.map((p,i)=>({expense_id:ex.id,member_id:p.id,amount:amounts[i]}));const {error:se}=await supabase!.from("expense_shares").insert(rows);if(se){await supabase!.from("expenses").delete().eq("id",ex.id);throw se;}setExpenseOpen(false);setExpenseForm({title:"",amount:"",category:categories[0],expense_date:today(),paid_by_member_id:currentPerson?.id||people[0]?.id||"",split_mode:"equal",selected:people.filter(p=>!p.left_on||p.left_on>=today()).map(p=>p.id),exact:{}});await refreshTrip(trip);});
- const deleteExpense=(e:Expense)=>run(async()=>{const {error:x}=await supabase!.from("expenses").delete().eq("id",e.id);if(x)throw x;await refreshTrip(trip!);});
- const resetStopForm=()=>{setStopForm({name:"",arrival_date:today(),arrival_time:"09:00",leave_date:"",leave_time:"",notes:"",travel_to_next:"🚆 Train"});setEditingStopId(null);setInsertAfter(null);};
- const addStop=()=>run(async()=>{if(!trip||!stopForm.name.trim())throw new Error("Enter a stop name.");if(editingStopId){const {error:e}=await supabase!.from("route_stops").update({name:stopForm.name.trim(),arrival_date:stopForm.arrival_date,arrival_time:stopForm.arrival_time,leave_date:stopForm.leave_date||null,leave_time:stopForm.leave_time||null,notes:stopForm.notes||null,travel_to_next:stopForm.travel_to_next}).eq("id",editingStopId);if(e)throw e;}else{const at=insertAfter===null?stops.length:insertAfter+1;for(const s of [...stops].sort((a,b)=>b.sort_order-a.sort_order)){if(s.sort_order>=at){const {error:e}=await supabase!.from("route_stops").update({sort_order:s.sort_order+1}).eq("id",s.id);if(e)throw e;}}const {error:e}=await supabase!.from("route_stops").insert({trip_id:trip.id,sort_order:at,name:stopForm.name.trim(),arrival_date:stopForm.arrival_date,arrival_time:stopForm.arrival_time,leave_date:stopForm.leave_date||null,leave_time:stopForm.leave_time||null,notes:stopForm.notes||null,travel_to_next:stopForm.travel_to_next});if(e)throw e;}resetStopForm();await refreshTrip(trip);});
- const editStop=(s:Stop)=>{setEditingStopId(s.id);setInsertAfter(null);setStopForm({name:s.name,arrival_date:s.arrival_date,arrival_time:s.arrival_time,leave_date:s.leave_date||"",leave_time:s.leave_time||"",notes:s.notes||"",travel_to_next:s.travel_to_next||"🚆 Train"});document.getElementById("new-stop")?.scrollIntoView({behavior:"smooth"});};
- const moveStop=(s:Stop,delta:number)=>run(async()=>{const idx=stops.findIndex(x=>x.id===s.id),other=stops[idx+delta];if(!other)return;const {error:e}=await supabase!.from("route_stops").update({sort_order:other.sort_order}).eq("id",s.id);if(e)throw e;const {error:e2}=await supabase!.from("route_stops").update({sort_order:s.sort_order}).eq("id",other.id);if(e2)throw e2;await refreshTrip(trip!);});
- const removeStop=(s:Stop)=>run(async()=>{const {error:e}=await supabase!.from("route_stops").delete().eq("id",s.id);if(e)throw e;await refreshTrip(trip!);});
- const closeTrip=()=>run(async()=>{const {error:e}=await supabase!.rpc("close_trip",{p_trip_id:trip!.id});if(e)throw e;const {data:t,error:te}=await supabase!.from("trips").select("*").eq("id",trip!.id).single();if(te)throw te;await refreshTrip(t as Trip);});
- const saveSettings=()=>run(async()=>{const {error:e}=await supabase!.from("trips").update({name:trip!.name,start_date:trip!.start_date,end_date:trip!.end_date,currency:trip!.currency}).eq("id",trip!.id);if(e)throw e;const {data:t,error:te}=await supabase!.from("trips").select("*").eq("id",trip!.id).single();if(te)throw te;await refreshTrip(t as Trip);setEditingTrip(false);});
- const totals=useMemo(()=>{const paid=new Map<string,number>(),consumed=new Map<string,number>();for(const e of expenses){paid.set(e.paid_by_member_id,(paid.get(e.paid_by_member_id)||0)+Number(e.amount));for(const s of sharesByExpense.get(e.id)||[])consumed.set(s.member_id,(consumed.get(s.member_id)||0)+Number(s.amount));}return {paid,consumed,net:people.map(p=>({person:p,paid:paid.get(p.id)||0,consumed:consumed.get(p.id)||0,net:(paid.get(p.id)||0)-(consumed.get(p.id)||0)}))};},[expenses,sharesByExpense,people]);
- const total=expenses.reduce((a,e)=>a+Number(e.amount),0);
- const transfers=useMemo(()=>{const creditors=totals.net.filter(x=>x.net>0.005).map(x=>({...x,remaining:x.net}));const debtors=totals.net.filter(x=>x.net<-.005).map(x=>({...x,remaining:-x.net}));const out:{from:string;to:string;amount:number}[]=[];for(const d of debtors){for(const c of creditors){if(d.remaining<.005)break;if(c.remaining<.005)continue;const v=Math.min(d.remaining,c.remaining);out.push({from:d.person.name,to:c.person.name,amount:v});d.remaining-=v;c.remaining-=v;}}return out;},[totals]);
- if(!ready)return <div className="auth-wrap"><h1 className="serif">🧭 TripSplit</h1><p className="muted">Connecting to your trip…</p></div>;
- if(!trip)return <main className="app-shell"><header className="trip-head"><div className="trip-head-inner"><h1 className="trip-title serif">🧭 TripSplit</h1><p className="muted">Plan together. Split fairly. Travel happy.</p></div></header><div className="auth-wrap"><section className="panel"><h2>🧭 New trip</h2><div className="stack"><input className="field" placeholder="Trip name" value={tripForm.name} onChange={e=>setTripForm({...tripForm,name:e.target.value})}/><div className="grid2"><input className="field" placeholder="Origin" value={tripForm.origin} onChange={e=>setTripForm({...tripForm,origin:e.target.value})}/><input className="field" placeholder="Destination" value={tripForm.destination} onChange={e=>setTripForm({...tripForm,destination:e.target.value})}/></div><div className="grid2"><label className="small muted">Start date<input className="field" type="date" value={tripForm.start_date} onChange={e=>setTripForm({...tripForm,start_date:e.target.value})}/></label><label className="small muted">End date<input className="field" type="date" value={tripForm.end_date} onChange={e=>setTripForm({...tripForm,end_date:e.target.value})}/></label></div><select className="field" value={tripForm.currency} onChange={e=>setTripForm({...tripForm,currency:e.target.value})}>{currencies.map(c=><option key={c}>{c}</option>)}</select><input className="field" placeholder="Your name (you become the admin)" value={tripForm.admin_name} onChange={e=>setTripForm({...tripForm,admin_name:e.target.value})}/><button className="btn btn-primary" disabled={busy} onClick={createTrip}>{busy?"Creating…":"Create trip"}</button></div></section><section className="panel"><h2>Join a trip</h2><div className="stack"><input className="field" placeholder="Join code" value={joinForm.code} onChange={e=>setJoinForm({...joinForm,code:e.target.value.toUpperCase()})}/><input className="field" placeholder="Your name" value={joinForm.name} onChange={e=>setJoinForm({...joinForm,name:e.target.value})}/><button className="btn btn-primary" disabled={busy} onClick={joinTrip}>Join trip</button></div></section>{trips.length>0&&<section className="panel"><h2>Your trips</h2>{trips.map(t=><button key={t.id} className="btn" style={{width:"100%",textAlign:"left",marginBottom:8}} onClick={()=>refreshTrip(t)}>{t.name} <span className="muted">· {t.join_code}</span></button>)}</section>}{error&&<p className="error">{error}</p>}<p className="muted small">Each phone gets a private device identity. Use a trip join code to connect everyone to the same shared trip.</p></div></main>;
- const activePeople=people.filter(p=>!p.left_on||p.left_on>=today());
- return <main className="app-shell"><header className="trip-head"><div className="trip-head-inner"><div className="top-actions"><div><h1 className="trip-title serif">🧭 {trip.name}</h1><div className="muted">{trip.start_date} to {trip.end_date}, {trip.currency}</div><div style={{marginTop:12}} className="muted">Viewing as <strong>{currentPerson?.name||"Guest"}</strong> {admin&&<span className="pill">admin</span>}</div></div><button className="btn" onClick={()=>{setTrip(null);setError("");}}>New / join trip</button></div></div></header><div className="container"><div className="notice"><strong>Join code</strong><div className="code">{trip.join_code}</div><span className="small">Share this code with friends so they can join from their own phones.</span></div>{error&&<p className="error">{error}</p>}{notice&&<p className="notice success">{notice}</p>}
- {tab==="route"&&<><button className="btn btn-primary" style={{width:"100%",marginBottom:15}} onClick={()=>document.getElementById("new-stop")?.scrollIntoView({behavior:"smooth"})}>＋ Add stop at the end</button>{stops.map((s,i)=><div key={s.id}><section className="stop-card"><div className="top-actions"><strong>{i===0?"Start":i===stops.length-1?"Destination":`Stop ${i}`}</strong><div className="stop-actions"><button className="btn btn-small" disabled={!admin||i===0} onClick={()=>moveStop(s,-1)}>↑</button><button className="btn btn-small" disabled={!admin||i===stops.length-1} onClick={()=>moveStop(s,1)}>↓</button><button className="btn btn-small" disabled={!admin||trip.status==="closed"} onClick={()=>editStop(s)}>✎</button><button className="btn btn-small" disabled={!admin||trip.status==="closed"} onClick={()=>removeStop(s)}>×</button></div></div><h2 className="serif" style={{margin:"10px 0 5px"}}>{s.name}</h2><div className="muted">Arrive {s.arrival_date}, {s.arrival_time}{s.leave_date?`, Leave ${s.leave_date}, ${s.leave_time||""}`:""}</div>{s.notes&&<p>{s.notes}</p>}<button className="btn btn-small" style={{marginTop:10}} disabled={!admin||trip.status==="closed"} onClick={()=>{setEditingStopId(null);setInsertAfter(i);setStopForm({name:"",arrival_date:s.leave_date||s.arrival_date,arrival_time:s.leave_time||"09:00",leave_date:"",leave_time:"",notes:"",travel_to_next:"🚆 Train"});document.getElementById("new-stop")?.scrollIntoView({behavior:"smooth"});}}>＋ Stop after {s.name}</button></section>{i<stops.length-1&&<div className="notice">Travel to {stops[i+1].name} by <strong>{s.travel_to_next||"🚗 Car / cab"}</strong></div>}</div>)}<section className="panel" id="new-stop"><h2>{editingStopId?"Edit stop":"Add a stop"}</h2><div className="stack"><input className="field" placeholder="City / stop name" value={stopForm.name} onChange={e=>setStopForm({...stopForm,name:e.target.value})}/><div className="grid2"><label className="small muted">Arrive date<input className="field" type="date" value={stopForm.arrival_date} onChange={e=>setStopForm({...stopForm,arrival_date:e.target.value})}/></label><label className="small muted">Arrive time<input className="field" type="time" value={stopForm.arrival_time} onChange={e=>setStopForm({...stopForm,arrival_time:e.target.value})}/></label></div><div className="grid2"><label className="small muted">Leave date<input className="field" type="date" value={stopForm.leave_date} onChange={e=>setStopForm({...stopForm,leave_date:e.target.value})}/></label><label className="small muted">Leave time<input className="field" type="time" value={stopForm.leave_time} onChange={e=>setStopForm({...stopForm,leave_time:e.target.value})}/></label></div><select className="field" value={stopForm.travel_to_next} onChange={e=>setStopForm({...stopForm,travel_to_next:e.target.value})}>{["🚆 Train","🚌 Bus","🚗 Car / cab","✈️ Flight","🚶 Walk","🛵 Scooter","⛴️ Ferry"].map(x=><option key={x}>{x}</option>)}</select><textarea className="field" placeholder="Notes / places to visit" value={stopForm.notes} onChange={e=>setStopForm({...stopForm,notes:e.target.value})}/><button className="btn btn-primary" onClick={addStop} disabled={busy||!admin||trip.status==="closed"}>{editingStopId?"Save stop":"Add stop"}</button>{(editingStopId||insertAfter!==null)&&<button className="btn" onClick={resetStopForm}>Cancel</button>}{!admin&&<p className="muted small">Only trip admins can edit the route.</p>}</div></section></>}
- {tab==="expenses"&&<><div className="total-card"><span className="muted">Total spent</span><strong>{money(total,trip.currency)}</strong></div><button className="btn btn-primary" style={{width:"100%",marginBottom:18}} disabled={trip.status==="closed"} onClick={()=>{setExpenseForm({title:"",amount:"",category:categories[0],expense_date:today(),paid_by_member_id:currentPerson?.id||people[0]?.id||"",split_mode:"equal",selected:activePeople.map(p=>p.id),exact:{}});setExpenseOpen(!expenseOpen);}}>＋ Add expense</button>{expenseOpen&&<section className="panel"><h2>New expense</h2><div className="stack"><input className="field" placeholder="Title, e.g. Dinner" value={expenseForm.title} onChange={e=>setExpenseForm({...expenseForm,title:e.target.value})}/><input className="field" type="number" min="0" step="0.01" placeholder={`Amount in ${trip.currency}`} value={expenseForm.amount} onChange={e=>setExpenseForm({...expenseForm,amount:e.target.value})}/><div className="grid2"><select className="field" value={expenseForm.category} onChange={e=>setExpenseForm({...expenseForm,category:e.target.value})}>{categories.map(c=><option key={c}>{c}</option>)}</select><input className="field" type="date" value={expenseForm.expense_date} onChange={e=>setExpenseForm({...expenseForm,expense_date:e.target.value})}/></div><label className="muted">Paid by<select className="field" value={expenseForm.paid_by_member_id} onChange={e=>setExpenseForm({...expenseForm,paid_by_member_id:e.target.value})}>{people.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label><div className="grid2"><button className={`btn ${expenseForm.split_mode==="equal"?"btn-primary":""}`} onClick={()=>setExpenseForm({...expenseForm,split_mode:"equal"})}>Equal split</button><button className={`btn ${expenseForm.split_mode==="exact"?"btn-primary":""}`} onClick={()=>setExpenseForm({...expenseForm,split_mode:"exact"})}>Exact amounts</button></div><div className="muted">Split among (tick the people sharing this expense)</div><div className="checks">{people.map(p=><label key={p.id}><input type="checkbox" checked={expenseForm.selected.includes(p.id)} onChange={e=>setExpenseForm({...expenseForm,selected:e.target.checked?[...expenseForm.selected,p.id]:expenseForm.selected.filter(x=>x!==p.id)})}/>{p.name}{p.left_on&&p.left_on<expenseForm.expense_date&&<span className="muted small"> (left before this date)</span>}{expenseForm.split_mode==="exact"&&expenseForm.selected.includes(p.id)&&<input className="field" style={{maxWidth:130,minHeight:38,padding:7}} type="number" placeholder="Amount" value={expenseForm.exact[p.id]||""} onChange={e=>setExpenseForm({...expenseForm,exact:{...expenseForm.exact,[p.id]:e.target.value}})}/>}</label>)}</div><button className="btn btn-primary" onClick={addExpense} disabled={busy}>Save expense</button><button className="btn" onClick={()=>setExpenseOpen(false)}>Cancel</button></div></section>}{expenses.map(e=><article className="expense-card" key={e.id}><div className="expense-top"><strong>{e.category.split(" ")[0]} {e.title}</strong><span className="amount">{money(Number(e.amount),trip.currency)}</span></div><div className="muted" style={{marginTop:5}}>{e.expense_date}, paid by {people.find(p=>p.id===e.paid_by_member_id)?.name||"Unknown"}, {e.split_mode==="equal"?"equal split":"exact split"}</div><div className="muted" style={{marginTop:5}}>{(sharesByExpense.get(e.id)||[]).map(s=>`${people.find(p=>p.id===s.member_id)?.name||"Member"} ${money(Number(s.amount),trip.currency)}`).join(", ")}</div><button className="btn btn-small" style={{marginTop:12}} onClick={()=>deleteExpense(e)} disabled={busy||(!admin&&e.created_by!==userId)||trip.status==="closed"}>Delete</button></article>)}{!expenses.length&&<div className="empty">No expenses yet. Add the first one!</div>}</>}
- {tab==="people"&&<><section className="panel"><h3>Join code</h3><div className="code">{trip.join_code}</div><p className="muted">Share this code with friends. They can join from another phone using their name.</p></section>{people.map(p=>{const n=totals.net.find(x=>x.person.id===p.id)?.net||0;return <section className="person-card" key={p.id}><div className="person-top"><div><strong style={{fontSize:22}}>{p.name}</strong> <span className="pill">{p.role}</span></div><strong className={n>=0?"good":"bad"}>{n>=0?"gets back ":"owes "}{money(Math.abs(n),trip.currency)}</strong></div><div className="grid2" style={{marginTop:12}}><label className="small muted">Joined<input className="field" type="date" value={p.joined_on} disabled={!admin} onChange={e=>updateDates(p,"joined_on",e.target.value)}/></label><label className="small muted">Left (last day charged)<input className="field" type="date" value={p.left_on||""} disabled={!admin} onChange={e=>updateDates(p,"left_on",e.target.value)}/></label></div>{admin&&p.id!==currentPerson?.id&&<button className="btn btn-small" style={{marginTop:10}} onClick={()=>updateRole(p)}>{p.role==="admin"?"Make member":"Make admin"}</button>}</section>})}<section className="panel"><h2>Add a person</h2><div className="stack"><input className="field" placeholder="Name" value={personName} onChange={e=>setPersonName(e.target.value)}/><label className="muted small">Join date<input className="field" type="date" value={personJoined} onChange={e=>setPersonJoined(e.target.value)}/></label><button className="btn btn-primary" onClick={addPerson} disabled={!admin||busy}>Add person</button>{!admin&&<p className="muted small">Only admins can add people.</p>}</div></section><section className="panel"><h2>Trip settings</h2>{editingTrip?<div className="stack"><input className="field" value={trip.name} onChange={e=>setTrip({...trip,name:e.target.value})}/><div className="grid2"><input className="field" type="date" value={trip.start_date} onChange={e=>setTrip({...trip,start_date:e.target.value})}/><input className="field" type="date" value={trip.end_date} onChange={e=>setTrip({...trip,end_date:e.target.value})}/></div><select className="field" value={trip.currency} onChange={e=>setTrip({...trip,currency:e.target.value})}>{currencies.map(c=><option key={c}>{c}</option>)}</select><button className="btn btn-primary" onClick={saveSettings}>Save settings</button><button className="btn" onClick={()=>setEditingTrip(false)}>Cancel</button></div>:<><p>{trip.name}</p><p className="muted">{trip.start_date} — {trip.end_date} · {trip.currency}</p><button className="btn" disabled={!admin||trip.status==="closed"} onClick={()=>setEditingTrip(true)}>Edit trip settings</button></>}</section></>}
- {tab==="summary"&&<><section className="panel"><h3>Report preview</h3><p className="muted">{trip.status==="closed"?"This trip is closed. Expenses are locked.":"The trip is still open. Closing it locks expenses."}</p>{admin&&trip.status!=="closed"&&<button className="btn btn-primary" onClick={closeTrip}>Close trip</button>}</section><div className="total-card"><span className="muted">Total trip cost</span><strong>{money(total,trip.currency)}</strong></div><section className="panel"><h3>Paid vs consumed</h3><div className="table-wrap"><table><thead><tr><th>Person</th><th>Paid</th><th>Consumed</th><th>Net</th></tr></thead><tbody>{totals.net.map(x=><tr key={x.person.id}><td>{x.person.name}</td><td>{money(x.paid,trip.currency)}</td><td>{money(x.consumed,trip.currency)}</td><td className={x.net>=0?"good":"bad"}>{money(x.net,trip.currency)}</td></tr>)}</tbody></table></div></section><section className="panel"><h3>Spending by category</h3>{categories.map(c=>{const v=expenses.filter(e=>e.category===c).reduce((a,e)=>a+Number(e.amount),0);if(!v)return null;return <div className="bar" key={c}><div className="bar-fill" style={{width:`${total?100*v/total:0}%`}}/><div className="bar-label"><span>{c}</span><strong>{money(v,trip.currency)}</strong></div></div>})}</section><section className="panel"><h3>Spending by day</h3>{[...new Set(expenses.map(e=>e.expense_date))].sort().map(d=>{const v=expenses.filter(e=>e.expense_date===d).reduce((a,e)=>a+Number(e.amount),0);return <div className="bar" key={d}><div className="bar-fill" style={{width:`${total?100*v/total:0}%`}}/><div className="bar-label"><span>{d}</span><strong>{money(v,trip.currency)}</strong></div></div>})}</section><section className="panel"><h3>Who pays whom</h3>{transfers.length?transfers.map((t,i)=><div className="split-row" key={i}><span><strong>{t.from}</strong> pays <strong>{t.to}</strong></span><strong>{money(t.amount,trip.currency)}</strong></div>):<p className="muted">Everyone is settled up.</p>}</section></>}
- </div><nav className="tabbar">{([ ["route","🗺️","Route"],["expenses","💸","Expenses"],["people","👥","People"],["summary","📊","Summary"]] as [Tab,string,string][]).map(([id,icon,label])=><button key={id} className={`tab ${tab===id?"active":""}`} onClick={()=>setTab(id)}><span>{icon}</span>{label}</button>)}</nav></main>;
+const currencySymbols: Record<string, string> = { INR: "₹", USD: "$", EUR: "€", GBP: "£" };
+const modes: Record<string, string> = {
+  car: "🚗 Car / cab", bus: "🚌 Bus", train: "🚆 Train",
+  flight: "✈️ Flight", bike: "🏍️ Bike", walk: "🚶 Walk",
+};
+const categories: Record<string, string> = {
+  stay: "🏨 Stay", food: "🍽️ Food", transport: "🚕 Transport",
+  activities: "🎟️ Activities", shopping: "🛍️ Shopping", other: "📦 Other",
+};
+const today = () => new Date().toISOString().slice(0, 10);
+const makeCode = () => Math.random().toString(36).slice(2, 6).toUpperCase() + "-" + Math.floor(1000 + Math.random() * 9000);
+const money = (paise: number, currency: string) =>
+  `${currencySymbols[currency] || currency + " "}${(paise / 100).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+export default function Home() {
+  const [trip, setTrip] = useState<Trip | null>(null);
+  const [members, setMembers] = useState<Member[]>([]);
+  const [stops, setStops] = useState<Stop[]>([]);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [shares, setShares] = useState<Share[]>([]);
+  const [me, setMe] = useState<Member | null>(null);
+  const [tab, setTab] = useState<Tab>("route");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [screen, setScreen] = useState<"home" | "create" | "join">("home");
+
+  const [tripName, setTripName] = useState("");
+  const [origin, setOrigin] = useState("");
+  const [destination, setDestination] = useState("");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const [currency, setCurrency] = useState("INR");
+  const [yourName, setYourName] = useState("");
+  const [joinCode, setJoinCode] = useState("");
+
+  const [stopName, setStopName] = useState("");
+  const [stopArrive, setStopArrive] = useState("");
+  const [stopDepart, setStopDepart] = useState("");
+  const [stopNotes, setStopNotes] = useState("");
+  const [stopMode, setStopMode] = useState("car");
+  const [editingStop, setEditingStop] = useState<string | null>(null);
+
+  const [expenseTitle, setExpenseTitle] = useState("");
+  const [expenseAmount, setExpenseAmount] = useState("");
+  const [expenseCategory, setExpenseCategory] = useState("food");
+  const [expenseDate, setExpenseDate] = useState("");
+  const [payer, setPayer] = useState("");
+  const [splitType, setSplitType] = useState<"equal" | "exact">("equal");
+  const [selectedPeople, setSelectedPeople] = useState<string[]>([]);
+  const [exactAmounts, setExactAmounts] = useState<Record<string, string>>({});
+  const [showExpenseForm, setShowExpenseForm] = useState(false);
+  const [memberName, setMemberName] = useState("");
+  const [memberJoinDate, setMemberJoinDate] = useState("");
+
+  useEffect(() => {
+  const currentDate = new Date().toISOString().slice(0, 10);
+
+  setStartDate(currentDate);
+  setEndDate(currentDate);
+  setExpenseDate(currentDate);
+  setMemberJoinDate(currentDate);
+}, []);
+
+  const admin = me?.role === "admin";
+  const fmt = (v: number) => money(v, trip?.currency || "INR");
+
+  async function loadTrip(tripId: string, memberId?: string) {
+    setBusy(true); setError("");
+    const [t, m, s, e] = await Promise.all([
+      supabase.from("trips").select("*").eq("id", tripId).single(),
+      supabase.from("members").select("*").eq("trip_id", tripId).order("joined_on"),
+      supabase.from("stops").select("*").eq("trip_id", tripId).order("position"),
+      supabase.from("expenses").select("*").eq("trip_id", tripId).order("spent_on", { ascending: false }),
+    ]);
+    const issue = t.error || m.error || s.error || e.error;
+    if (issue) { setError(issue.message); setBusy(false); return; }
+    const loadedTrip = t.data as Trip;
+    const loadedMembers = (m.data || []) as Member[];
+    const loadedExpenses = (e.data || []) as Expense[];
+    setTrip(loadedTrip); setMembers(loadedMembers); setStops((s.data || []) as Stop[]); setExpenses(loadedExpenses);
+    const foundMe = loadedMembers.find(x => x.id === memberId) || loadedMembers.find(x => x.id === localStorage.getItem(`tripsplit-member-${tripId}`));
+    setMe(foundMe || null);
+    if (foundMe) localStorage.setItem(`tripsplit-member-${tripId}`, foundMe.id);
+    if (loadedExpenses.length) {
+      const ids = loadedExpenses.map(x => x.id);
+      const sh = await supabase.from("expense_shares").select("*").in("expense_id", ids);
+      if (sh.error) setError(sh.error.message); else setShares((sh.data || []) as Share[]);
+    } else setShares([]);
+    setBusy(false); setScreen("home");
+  }
+
+  useEffect(() => {
+    const lastTrip = localStorage.getItem("tripsplit-last-trip");
+    if (lastTrip) void loadTrip(lastTrip);
+    // Initial restore only; trip changes are explicitly loaded by user actions.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function createTrip() {
+    if (!tripName.trim() || !origin.trim() || !destination.trim() || !yourName.trim() || !startDate || !endDate) {
+      setError("Please complete all trip details."); return;
+    }
+    if (endDate < startDate) { setError("End date must be on or after the start date."); return; }
+    setBusy(true); setError("");
+    const code = makeCode();
+    const created = await supabase.from("trips").insert({
+      name: tripName.trim(), origin: origin.trim(), destination: destination.trim(),
+      start_date: startDate, end_date: endDate, currency, join_code: code, closed: false,
+    }).select("*").single();
+    if (created.error) { setError(created.error.message); setBusy(false); return; }
+    const t = created.data as Trip;
+    const member = await supabase.from("members").insert({
+      trip_id: t.id, name: yourName.trim(), role: "admin", joined_on: startDate,
+    }).select("*").single();
+    if (member.error) { setError(member.error.message); setBusy(false); return; }
+    localStorage.setItem("tripsplit-last-trip", t.id);
+    await loadTrip(t.id, (member.data as Member).id);
+    setNotice(`Trip created. Share join code ${code} with your group.`);
+  }
+
+  async function joinTrip() {
+    if (!joinCode.trim() || !yourName.trim()) { setError("Enter the join code and your name."); return; }
+    setBusy(true); setError("");
+    const found = await supabase.from("trips").select("*").ilike("join_code", joinCode.trim()).limit(1).maybeSingle();
+    if (found.error || !found.data) { setError(found.error?.message || "No trip found with that join code."); setBusy(false); return; }
+    const t = found.data as Trip;
+    const member = await supabase.from("members").insert({
+      trip_id: t.id, name: yourName.trim(), role: "member", joined_on: today(),
+    }).select("*").single();
+    if (member.error) { setError(member.error.message); setBusy(false); return; }
+    localStorage.setItem("tripsplit-last-trip", t.id);
+    await loadTrip(t.id, (member.data as Member).id);
+    setNotice(`You joined ${t.name}.`);
+  }
+
+  async function refresh() {
+    if (trip) await loadTrip(trip.id, me?.id);
+  }
+
+  async function saveStop() {
+    if (!trip || !stopName.trim()) { setError("Enter a stop name."); return; }
+    setBusy(true); setError("");
+    const position = editingStop ? (stops.find(x => x.id === editingStop)?.position ?? stops.length) : (Math.max(-1, ...stops.map(x => x.position)) + 1);
+    const payload = {
+      trip_id: trip.id, position, name: stopName.trim(),
+      arrive_at: stopArrive || null, depart_at: stopDepart || null,
+      notes: stopNotes.trim() || null, mode_to_next: stopMode,
+    };
+    const result = editingStop
+      ? await supabase.from("stops").update(payload).eq("id", editingStop)
+      : await supabase.from("stops").insert(payload);
+    if (result.error) setError(result.error.message);
+    else { setStopName(""); setStopArrive(""); setStopDepart(""); setStopNotes(""); setEditingStop(null); await refresh(); }
+    setBusy(false);
+  }
+
+  function beginEditStop(s: Stop) {
+    setEditingStop(s.id); setStopName(s.name);
+    setStopArrive(s.arrive_at ? s.arrive_at.slice(0, 16) : "");
+    setStopDepart(s.depart_at ? s.depart_at.slice(0, 16) : "");
+    setStopNotes(s.notes || ""); setStopMode(s.mode_to_next || "car");
+  }
+
+  async function deleteStop(id: string) {
+    if (!confirm("Delete this stop?")) return;
+    const result = await supabase.from("stops").delete().eq("id", id);
+    if (result.error) setError(result.error.message); else await refresh();
+  }
+
+  async function moveStop(index: number, delta: number) {
+    const next = [...stops]; const target = index + delta;
+    if (target < 0 || target >= next.length) return;
+    [next[index], next[target]] = [next[target], next[index]];
+    setBusy(true);
+    for (let i = 0; i < next.length; i++) {
+      const r = await supabase.from("stops").update({ position: i }).eq("id", next[i].id);
+      if (r.error) { setError(r.error.message); break; }
+    }
+    await refresh(); setBusy(false);
+  }
+
+  function resetExpense() {
+    setExpenseTitle(""); setExpenseAmount(""); setExpenseCategory("food"); setExpenseDate(today());
+    setPayer(me?.id || ""); setSplitType("equal");
+    setSelectedPeople(members.filter(m => m.joined_on <= today() && (!m.left_on || m.left_on >= today())).map(m => m.id));
+    setExactAmounts({}); setShowExpenseForm(true);
+  }
+
+  async function saveExpense() {
+    if (!trip || !expenseTitle.trim() || !(Number(expenseAmount) > 0) || !payer || !selectedPeople.length) {
+      setError("Enter a title, a valid amount, payer and at least one participant."); return;
+    }
+    const amount = Math.round(Number(expenseAmount) * 100);
+    let portions: Record<string, number> = {};
+    if (splitType === "equal") {
+      const base = Math.floor(amount / selectedPeople.length); const remainder = amount - base * selectedPeople.length;
+      selectedPeople.forEach((id, i) => portions[id] = base + (i < remainder ? 1 : 0));
+    } else {
+      selectedPeople.forEach(id => portions[id] = Math.round(Number(exactAmounts[id] || 0) * 100));
+      if (Object.values(portions).reduce((a, b) => a + b, 0) !== amount) {
+        setError("Exact shares must add up to the expense total."); return;
+      }
+    }
+    setBusy(true); setError("");
+    const exp = await supabase.from("expenses").insert({
+      trip_id: trip.id, title: expenseTitle.trim(), amount_paise: amount,
+      category: expenseCategory, spent_on: expenseDate, paid_by: payer, split_type: splitType,
+    }).select("*").single();
+    if (exp.error) { setError(exp.error.message); setBusy(false); return; }
+    const rows = Object.entries(portions).map(([member_id, share_paise]) => ({
+      expense_id: (exp.data as Expense).id, member_id, share_paise,
+    }));
+    const sh = await supabase.from("expense_shares").insert(rows);
+    if (sh.error) setError(`Expense saved, but shares failed: ${sh.error.message}`);
+    else { setShowExpenseForm(false); await refresh(); }
+    setBusy(false);
+  }
+
+  async function deleteExpense(id: string) {
+    if (!confirm("Delete this expense?")) return;
+    const a = await supabase.from("expense_shares").delete().eq("expense_id", id);
+    if (a.error) { setError(a.error.message); return; }
+    const b = await supabase.from("expenses").delete().eq("id", id);
+    if (b.error) setError(b.error.message); else await refresh();
+  }
+
+  async function addMember() {
+    if (!trip || !memberName.trim()) return;
+    setBusy(true);
+    const r = await supabase.from("members").insert({
+      trip_id: trip.id, name: memberName.trim(), role: "member", joined_on: memberJoinDate,
+    });
+    if (r.error) setError(r.error.message); else { setMemberName(""); await refresh(); }
+    setBusy(false);
+  }
+
+  async function updateMemberDate(id: string, field: "joined_on" | "left_on", value: string) {
+    const r = await supabase.from("members").update({ [field]: value || null }).eq("id", id);
+    if (r.error) setError(r.error.message); else await refresh();
+  }
+
+  async function toggleAdmin(m: Member) {
+    const r = await supabase.from("members").update({ role: m.role === "admin" ? "member" : "admin" }).eq("id", m.id);
+    if (r.error) setError(r.error.message); else await refresh();
+  }
+
+  async function toggleClosed() {
+    if (!trip) return;
+    const r = await supabase.from("trips").update({ closed: !trip.closed }).eq("id", trip.id);
+    if (r.error) setError(r.error.message); else await refresh();
+  }
+
+  const report = useMemo(() => {
+    const paid: Record<string, number> = {}; const owed: Record<string, number> = {};
+    const cat: Record<string, number> = {}; const day: Record<string, number> = {};
+    members.forEach(m => { paid[m.id] = 0; owed[m.id] = 0; });
+    let total = 0;
+    expenses.forEach(e => {
+      const amount = Number(e.amount_paise); total += amount;
+      paid[e.paid_by] = (paid[e.paid_by] || 0) + amount;
+      cat[e.category] = (cat[e.category] || 0) + amount;
+      day[e.spent_on] = (day[e.spent_on] || 0) + amount;
+      shares.filter(s => s.expense_id === e.id).forEach(s => owed[s.member_id] = (owed[s.member_id] || 0) + Number(s.share_paise));
+    });
+    const net: Record<string, number> = {};
+    members.forEach(m => net[m.id] = (paid[m.id] || 0) - (owed[m.id] || 0));
+    const creditors = Object.entries(net).filter(([, v]) => v > 0).map(([id, v]) => [id, v] as [string, number]).sort((a, b) => b[1] - a[1]);
+    const debtors = Object.entries(net).filter(([, v]) => v < 0).map(([id, v]) => [id, -v] as [string, number]).sort((a, b) => b[1] - a[1]);
+    const settlements: { from: string; to: string; amount: number }[] = [];
+    let i = 0, j = 0;
+    while (i < debtors.length && j < creditors.length) {
+      const amount = Math.min(debtors[i][1], creditors[j][1]);
+      settlements.push({ from: debtors[i][0], to: creditors[j][0], amount });
+      debtors[i][1] -= amount; creditors[j][1] -= amount;
+      if (!debtors[i][1]) i++; if (!creditors[j][1]) j++;
+    }
+    return { paid, owed, cat, day, net, total, settlements };
+  }, [members, expenses, shares]);
+
+  if (!trip || !me) {
+    return <main className="min-h-screen bg-[#f4f3fa] text-[#17143a] p-4 sm:p-8">
+      <section className="mx-auto max-w-xl rounded-2xl bg-white p-6 shadow-sm">
+        <h1 className="mb-2 text-3xl font-serif text-[#241c7a]">🧭 TripSplit</h1>
+        <p className="mb-5 text-sm text-slate-600">Plan routes, share expenses and settle up with your group.</p>
+        {error && <p className="mb-3 rounded-lg bg-red-100 p-3 text-red-800">{error}</p>}
+        {screen === "home" && <div className="grid gap-3">
+          <button className="rounded-xl bg-[#ff8a2b] p-3 font-semibold" onClick={() => { setScreen("create"); setError(""); }}>Create a new trip</button>
+          <button className="rounded-xl border p-3 font-semibold" onClick={() => { setScreen("join"); setError(""); }}>Join a trip with code</button>
+          <p className="text-xs text-slate-500">Your trips are stored in Supabase, so members can join from different phones.</p>
+        </div>}
+        {screen === "create" && <div className="grid gap-3">
+          <h2 className="text-xl font-semibold">New trip</h2>
+          <input className="rounded-lg border p-3" placeholder="Trip name" value={tripName} onChange={e => setTripName(e.target.value)} />
+          <div className="grid grid-cols-2 gap-2"><input className="min-w-0 rounded-lg border p-3" placeholder="Origin" value={origin} onChange={e => setOrigin(e.target.value)} /><input className="min-w-0 rounded-lg border p-3" placeholder="Destination" value={destination} onChange={e => setDestination(e.target.value)} /></div>
+          <div className="grid grid-cols-2 gap-2"><label className="text-xs">Start date<input className="block w-full rounded-lg border p-2" type="date" value={startDate} onChange={e => setStartDate(e.target.value)} /></label><label className="text-xs">End date<input className="block w-full rounded-lg border p-2" type="date" value={endDate} onChange={e => setEndDate(e.target.value)} /></label></div>
+          <select className="rounded-lg border p-3" value={currency} onChange={e => setCurrency(e.target.value)}><option>INR</option><option>USD</option><option>EUR</option><option>GBP</option></select>
+          <input className="rounded-lg border p-3" placeholder="Your name (trip admin)" value={yourName} onChange={e => setYourName(e.target.value)} />
+          <button disabled={busy} className="rounded-xl bg-[#ff8a2b] p-3 font-semibold disabled:opacity-50" onClick={createTrip}>{busy ? "Creating…" : "Create trip"}</button>
+          <button className="p-2 text-sm" onClick={() => setScreen("home")}>Cancel</button>
+        </div>}
+        {screen === "join" && <div className="grid gap-3">
+          <h2 className="text-xl font-semibold">Join a trip</h2>
+          <input className="rounded-lg border p-3 uppercase" placeholder="Join code" value={joinCode} onChange={e => setJoinCode(e.target.value.toUpperCase())} />
+          <input className="rounded-lg border p-3" placeholder="Your name" value={yourName} onChange={e => setYourName(e.target.value)} />
+          <button disabled={busy} className="rounded-xl bg-[#ff8a2b] p-3 font-semibold disabled:opacity-50" onClick={joinTrip}>{busy ? "Joining…" : "Join trip"}</button>
+          <button className="p-2 text-sm" onClick={() => setScreen("home")}>Cancel</button>
+        </div>}
+      </section>
+    </main>;
+  }
+
+  const tabItems: { id: Tab; label: string }[] = [
+    { id: "route", label: "🗺️ Route" }, { id: "expenses", label: "💸 Expenses" },
+    { id: "people", label: "👥 People" }, { id: "summary", label: "📊 Summary" },
+  ];
+  const card = "m-3 rounded-xl border border-[#e3e1f0] bg-white p-4 shadow-sm";
+  const input = "w-full rounded-lg border border-[#dcd9eb] bg-[#f8f7fc] p-2 text-sm text-[#17143a]";
+  const names = (id: string) => members.find(m => m.id === id)?.name || "Unknown";
+  const sortedExpenses = [...expenses].sort((a, b) => b.spent_on.localeCompare(a.spent_on));
+
+  return <main className="min-h-screen bg-[#f4f3fa] pb-24 text-[#17143a]">
+    <header className="border-b-4 border-[#ff8a2b] bg-[#241c7a] p-4 text-white">
+      <div className="flex items-center justify-between gap-2"><h1 className="text-xl font-serif">🧭 {trip.name}</h1><button className="rounded-lg border border-white/40 px-3 py-2 text-sm" onClick={refresh}>Refresh</button></div>
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-white/80">
+        <span>{trip.start_date} to {trip.end_date} · {trip.currency}{trip.closed ? " · Closed" : ""}</span>
+        <span>{me.name} · {me.role}</span>
+      </div>
+      <div className="mt-2 flex items-center gap-2 text-xs"><span>Join code: <b className="select-all tracking-widest">{trip.join_code}</b></span><button className="rounded border border-white/40 px-2 py-1" onClick={() => { void navigator.clipboard?.writeText(trip.join_code); setNotice("Join code copied."); }}>Copy</button><button className="ml-auto underline" onClick={() => { localStorage.removeItem("tripsplit-last-trip"); setTrip(null); setMe(null); setScreen("home"); }}>Switch trip</button></div>
+    </header>
+
+    {(error || notice) && <div className="mx-3 mt-3 space-y-2">{error && <p className="rounded-lg bg-red-100 p-3 text-sm text-red-800">{error}</p>}{notice && <p className="rounded-lg bg-green-100 p-3 text-sm text-green-800">{notice}</p>}<button className="text-xs underline" onClick={() => { setError(""); setNotice(""); }}>Dismiss</button></div>}
+    {busy && <p className="px-4 pt-2 text-xs text-slate-500">Saving / loading…</p>}
+
+    {tab === "route" && <>
+      <div className="mx-3 mt-3"><p className="text-xs text-slate-500">Route: {trip.origin} → {trip.destination}</p><button disabled={trip.closed} className="mt-2 w-full rounded-lg bg-[#ff8a2b] p-3 font-semibold disabled:opacity-40" onClick={() => { setEditingStop(null); setStopName(""); setStopArrive(""); setStopDepart(""); setStopNotes(""); setStopMode("car"); }}>+ Add stop</button></div>
+      {(stopName || editingStop === null && stops.length === 0) && !trip.closed && <section className={card}>
+        <h2 className="mb-2 font-semibold">{editingStop ? "Edit stop" : "New stop"}</h2>
+        <input className={input} placeholder="Place name" value={stopName} onChange={e => setStopName(e.target.value)} />
+        <label className="mt-2 block text-xs text-slate-500">Arrive<input className={input} type="datetime-local" value={stopArrive} onChange={e => setStopArrive(e.target.value)} /></label>
+        <label className="mt-2 block text-xs text-slate-500">Leave<input className={input} type="datetime-local" value={stopDepart} onChange={e => setStopDepart(e.target.value)} /></label>
+        <textarea className={input} placeholder="Notes" value={stopNotes} onChange={e => setStopNotes(e.target.value)} />
+        <select className={input} value={stopMode} onChange={e => setStopMode(e.target.value)}>{Object.entries(modes).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
+        <div className="mt-2 flex gap-2"><button className="rounded-lg bg-[#ff8a2b] px-4 py-2 font-semibold" onClick={saveStop}>Save stop</button><button className="rounded-lg border px-4 py-2" onClick={() => { setStopName(""); setEditingStop(null); }}>Cancel</button></div>
+      </section>}
+      {stops.map((s, i) => <section className={`${card} border-l-4 border-l-[#ff8a2b]`} key={s.id}>
+        <div className="flex items-center gap-2"><span className="text-xs text-slate-500">{i === 0 ? "START" : i === stops.length - 1 ? "DESTINATION" : `STOP ${i}`}</span><span className="flex-1" /><button disabled={trip.closed || i === 0} onClick={() => moveStop(i, -1)}>↑</button><button disabled={trip.closed || i === stops.length - 1} onClick={() => moveStop(i, 1)}>↓</button><button disabled={trip.closed} onClick={() => beginEditStop(s)}>✎</button><button disabled={trip.closed} onClick={() => deleteStop(s.id)}>✕</button></div>
+        <h3 className="mt-1 text-lg font-serif">{s.name}</h3><p className="text-xs text-slate-500">{s.arrive_at ? `Arrive ${new Date(s.arrive_at).toLocaleString()}` : "No arrival set"}{s.depart_at ? ` · Leave ${new Date(s.depart_at).toLocaleString()}` : ""}</p>
+        {s.notes && <p className="mt-2 text-sm">{s.notes}</p>}{s.mode_to_next && <p className="mt-2 text-xs text-slate-500">Next leg: {modes[s.mode_to_next] || s.mode_to_next}</p>}
+      </section>)}
+    </>}
+
+    {tab === "expenses" && <>
+      <section className={card}><p className="text-xs text-slate-500">Total spent</p><h2 className="text-2xl font-semibold">{fmt(report.total)}</h2></section>
+      {!trip.closed && <div className="mx-3"><button className="w-full rounded-lg bg-[#ff8a2b] p-3 font-semibold" onClick={resetExpense}>+ Add expense</button></div>}
+      {showExpenseForm && !trip.closed && <section className={card}>
+        <h2 className="mb-2 font-semibold">New expense</h2>
+        <input className={input} placeholder="Expense title" value={expenseTitle} onChange={e => setExpenseTitle(e.target.value)} />
+        <input className={input} type="number" min="0" step="0.01" placeholder={`Amount (${trip.currency})`} value={expenseAmount} onChange={e => setExpenseAmount(e.target.value)} />
+        <div className="grid grid-cols-2 gap-2"><select className={input} value={expenseCategory} onChange={e => setExpenseCategory(e.target.value)}>{Object.entries(categories).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select><input className={input} type="date" value={expenseDate} onChange={e => setExpenseDate(e.target.value)} /></div>
+        <label className="block text-xs text-slate-500">Paid by<select className={input} value={payer || me.id} onChange={e => setPayer(e.target.value)}>{members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
+        <div className="my-2 flex gap-2"><button className={`rounded-lg px-3 py-2 ${splitType === "equal" ? "bg-[#ff8a2b]" : "border"}`} onClick={() => setSplitType("equal")}>Equal split</button><button className={`rounded-lg px-3 py-2 ${splitType === "exact" ? "bg-[#ff8a2b]" : "border"}`} onClick={() => setSplitType("exact")}>Exact amounts</button></div>
+        <p className="mb-1 text-xs text-slate-500">Split among</p>
+        {members.map(m => <div className="flex items-center gap-2 py-1" key={m.id}><input type="checkbox" checked={selectedPeople.includes(m.id)} onChange={e => setSelectedPeople(old => e.target.checked ? [...old, m.id] : old.filter(x => x !== m.id))} /><span className="flex-1 text-sm">{m.name}</span>{splitType === "exact" && selectedPeople.includes(m.id) && <input className="w-28 rounded border p-2 text-sm" type="number" min="0" step="0.01" placeholder="Amount" value={exactAmounts[m.id] || ""} onChange={e => setExactAmounts(old => ({ ...old, [m.id]: e.target.value }))} />}</div>)}
+        <div className="mt-3 flex gap-2"><button className="rounded-lg bg-[#ff8a2b] px-4 py-2 font-semibold" onClick={saveExpense}>Save expense</button><button className="rounded-lg border px-4 py-2" onClick={() => setShowExpenseForm(false)}>Cancel</button></div>
+      </section>}
+      {sortedExpenses.map(e => <section className={card} key={e.id}>
+        <div className="flex items-start gap-2"><b className="flex-1">{categories[e.category] || "📦"} {e.title}</b><b>{fmt(Number(e.amount_paise))}</b></div>
+        <p className="text-xs text-slate-500">{e.spent_on} · paid by {names(e.paid_by)} · {e.split_type} split</p>
+        <p className="mt-1 text-xs text-slate-500">{shares.filter(s => s.expense_id === e.id).map(s => `${names(s.member_id)} ${fmt(Number(s.share_paise))}`).join(" · ")}</p>
+        {!trip.closed && (admin || e.paid_by === me.id) && <button className="mt-2 rounded border px-3 py-1 text-sm" onClick={() => deleteExpense(e.id)}>Delete</button>}
+      </section>)}
+      {!expenses.length && <p className="p-6 text-center text-sm text-slate-500">No expenses yet. Add your first expense.</p>}
+    </>}
+
+    {tab === "people" && <>
+      <section className={card}><b>Join code</b><p className="my-1 text-2xl font-serif tracking-widest">{trip.join_code}</p><p className="text-xs text-slate-500">Share this code with friends. They can choose “Join a trip with code” on their phones.</p></section>
+      {members.map(m => { const net = report.net[m.id] || 0; return <section className={card} key={m.id}>
+        <div className="flex items-center gap-2"><b>{m.name}</b><span className="rounded-full border px-2 py-0.5 text-xs text-slate-500">{m.role}</span><span className="flex-1" /><b className={net > 0 ? "text-green-700" : net < 0 ? "text-red-700" : ""}>{net > 0 ? `Gets back ${fmt(net)}` : net < 0 ? `Owes ${fmt(-net)}` : "Settled"}</b></div>
+        <div className="mt-2 grid grid-cols-2 gap-2"><label className="text-xs text-slate-500">Joined<input className={input} type="date" disabled={!admin} value={m.joined_on} onChange={e => updateMemberDate(m.id, "joined_on", e.target.value)} /></label><label className="text-xs text-slate-500">Left<input className={input} type="date" disabled={!admin} value={m.left_on || ""} onChange={e => updateMemberDate(m.id, "left_on", e.target.value)} /></label></div>
+        {admin && <button className="mt-2 rounded border px-3 py-1 text-sm" onClick={() => toggleAdmin(m)}>Make {m.role === "admin" ? "member" : "admin"}</button>}
+      </section>; })}
+      {admin && <section className={card}><h2 className="mb-2 font-semibold">Add a person</h2><input className={input} placeholder="Name" value={memberName} onChange={e => setMemberName(e.target.value)} /><label className="block text-xs text-slate-500">Join date<input className={input} type="date" value={memberJoinDate} onChange={e => setMemberJoinDate(e.target.value)} /></label><button className="mt-2 rounded-lg bg-[#ff8a2b] px-4 py-2 font-semibold" onClick={addMember}>Add person</button></section>}
+      {admin && <section className={card}><h2 className="mb-2 font-semibold">Trip settings</h2><p className="text-sm">{trip.name}</p><p className="text-xs text-slate-500">{trip.origin} → {trip.destination} · {trip.currency}</p><button className="mt-2 rounded-lg border px-3 py-2" onClick={toggleClosed}>{trip.closed ? "Reopen trip" : "Close trip and lock expenses"}</button></section>}
+    </>}
+
+    {tab === "summary" && <>
+      <section className={card}><b>{trip.closed ? "🔒 Trip closed: final report" : "Report preview"}</b><p className="mt-1 text-xs text-slate-500">{trip.closed ? "Expenses are locked." : "The trip is open. The admin can close it when finished."}</p>{admin && <button className="mt-3 rounded-lg bg-[#ff8a2b] px-4 py-2 font-semibold" onClick={toggleClosed}>{trip.closed ? "Reopen trip" : "Close trip"}</button>}</section>
+      <section className={card}><p className="text-xs text-slate-500">Total trip cost</p><h2 className="text-2xl font-semibold">{fmt(report.total)}</h2></section>
+      <section className={card}><b>Paid vs consumed</b><div className="mt-2 overflow-x-auto"><table className="w-full text-right text-sm"><thead><tr className="border-b text-xs text-slate-500"><th className="py-2 text-left">Person</th><th>Paid</th><th>Consumed</th><th>Net</th></tr></thead><tbody>{members.map(m => <tr className="border-b" key={m.id}><td className="py-2 text-left">{m.name}</td><td>{fmt(report.paid[m.id] || 0)}</td><td>{fmt(report.owed[m.id] || 0)}</td><td>{fmt(report.net[m.id] || 0)}</td></tr>)}</tbody></table></div></section>
+      <section className={card}><b>Spending by category</b>{Object.entries(report.cat).sort((a, b) => b[1] - a[1]).map(([k, v]) => <div className="my-2" key={k}><div className="flex justify-between text-sm"><span>{categories[k] || k}</span><b>{fmt(v)}</b></div><div className="h-2 overflow-hidden rounded bg-slate-100"><div className="h-full bg-[#ff8a2b]" style={{ width: `${Math.round(v / Math.max(1, report.total) * 100)}%` }} /></div></div>)}{!Object.keys(report.cat).length && <p className="mt-2 text-sm text-slate-500">No expenses yet.</p>}</section>
+      <section className={card}><b>Spending by day</b>{Object.entries(report.day).sort((a, b) => a[0].localeCompare(b[0])).map(([d, v]) => <div className="my-2 flex justify-between text-sm" key={d}><span>{d}</span><b>{fmt(v)}</b></div>)}{!Object.keys(report.day).length && <p className="mt-2 text-sm text-slate-500">No expenses yet.</p>}</section>
+      <section className={card}><b>Who pays whom</b>{report.settlements.length ? report.settlements.map((x, i) => <div className="flex items-center gap-2 border-b py-2 text-sm" key={i}><b>{names(x.from)}</b><span>pays</span><b>{names(x.to)}</b><span className="flex-1" /><b>{fmt(x.amount)}</b></div>) : <p className="mt-2 text-sm text-slate-500">Everyone is settled.</p>}</section>
+    </>}
+    <nav className="fixed bottom-0 left-0 right-0 flex border-t bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur">{tabItems.map(item => <button key={item.id} onClick={() => setTab(item.id)} className={`flex-1 border-0 py-3 text-xs ${tab === item.id ? "font-bold text-[#ff8a2b] shadow-[inset_0_3px_#ff8a2b]" : "text-slate-600"}`}>{item.label}</button>)}</nav>
+  </main>;
 }
