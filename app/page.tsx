@@ -6,9 +6,11 @@ import { supabase } from "@/lib/supabase";
 type Trip = {
   id: string; name: string; origin: string; destination: string;
   start_date: string; end_date: string; currency: string; join_code: string; closed: boolean;
+  join_mode?: "auto" | "approval";
 };
 type Member = {
   id: string; trip_id: string; name: string; role: string; joined_on: string; left_on: string | null;
+  status?: "pending" | "approved" | "rejected";
 };
 type Stop = {
   id: string; trip_id: string; position: number; name: string;
@@ -63,6 +65,7 @@ export default function Home() {
   const [stopNotes, setStopNotes] = useState("");
   const [stopMode, setStopMode] = useState("car");
   const [editingStop, setEditingStop] = useState<string | null>(null);
+  const [showStopForm, setShowStopForm] = useState(false);
 
   const [expenseTitle, setExpenseTitle] = useState("");
   const [expenseAmount, setExpenseAmount] = useState("");
@@ -77,6 +80,8 @@ export default function Home() {
   const [memberJoinDate, setMemberJoinDate] = useState("");
 
   useEffect(() => {
+  const inviteCode = new URLSearchParams(window.location.search).get("join");
+  if (inviteCode) { setJoinCode(inviteCode.toUpperCase()); setScreen("join"); }
   const currentDate = new Date().toISOString().slice(0, 10);
 
   setStartDate(currentDate);
@@ -152,7 +157,7 @@ export default function Home() {
     if (created.error) { setError(created.error.message); setBusy(false); return; }
     const t = created.data as Trip;
     const member = await supabase.from("members").insert({
-      trip_id: t.id, name: yourName.trim(), role: "admin", joined_on: startDate,
+      trip_id: t.id, name: yourName.trim(), role: "admin", joined_on: startDate, status: "approved",
     }).select("*").single();
     if (member.error) { setError(member.error.message); setBusy(false); return; }
     localStorage.setItem("tripsplit-last-trip", t.id);
@@ -168,11 +173,14 @@ export default function Home() {
     const t = found.data as Trip;
     const member = await supabase.from("members").insert({
       trip_id: t.id, name: yourName.trim(), role: "member", joined_on: today(),
+      status: (t.join_mode || "auto") === "auto" ? "approved" : "pending",
     }).select("*").single();
     if (member.error) { setError(member.error.message); setBusy(false); return; }
     localStorage.setItem("tripsplit-last-trip", t.id);
     await loadTrip(t.id, (member.data as Member).id);
-    setNotice(`You joined ${t.name}.`);
+    setNotice((member.data as Member).status === "pending"
+      ? `Your request to join ${t.name} is awaiting admin approval.`
+      : `You joined ${t.name}.`);
   }
 
   async function refresh() {
@@ -192,7 +200,7 @@ export default function Home() {
       ? await supabase.from("stops").update(payload).eq("id", editingStop)
       : await supabase.from("stops").insert(payload);
     if (result.error) setError(result.error.message);
-    else { setStopName(""); setStopArrive(""); setStopDepart(""); setStopNotes(""); setEditingStop(null); await refresh(); }
+    else { setStopName(""); setStopArrive(""); setStopDepart(""); setStopNotes(""); setEditingStop(null); setShowStopForm(false); await refresh(); }
     setBusy(false);
   }
 
@@ -200,7 +208,7 @@ export default function Home() {
     setEditingStop(s.id); setStopName(s.name);
     setStopArrive(s.arrive_at ? s.arrive_at.slice(0, 16) : "");
     setStopDepart(s.depart_at ? s.depart_at.slice(0, 16) : "");
-    setStopNotes(s.notes || ""); setStopMode(s.mode_to_next || "car");
+    setStopNotes(s.notes || ""); setStopMode(s.mode_to_next || "car"); setShowStopForm(true);
   }
 
   async function deleteStop(id: string) {
@@ -286,6 +294,26 @@ export default function Home() {
     if (r.error) setError(r.error.message); else await refresh();
   }
 
+  async function approveMember(m: Member, status: "approved" | "rejected") {
+    const r = await supabase.from("members").update({ status }).eq("id", m.id);
+    if (r.error) setError(r.error.message); else await refresh();
+  }
+
+  async function setJoinMode(mode: "auto" | "approval") {
+    if (!trip) return;
+    const r = await supabase.from("trips").update({ join_mode: mode }).eq("id", trip.id);
+    if (r.error) setError(r.error.message); else { setNotice(mode === "auto" ? "Anyone with the invite link can join." : "New members now require admin approval."); await refresh(); }
+  }
+
+  async function shareTrip() {
+    if (!trip) return;
+    const link = `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(trip.join_code)}`;
+    try {
+      if (navigator.share) await navigator.share({ title: `Join ${trip.name} on TripSplit`, text: "Join our trip on TripSplit", url: link });
+      else { await navigator.clipboard.writeText(link); setNotice("Invite link copied."); }
+    } catch { /* User cancelled the share sheet. */ }
+  }
+
   async function toggleClosed() {
     if (!trip) return;
     const r = await supabase.from("trips").update({ closed: !trip.closed }).eq("id", trip.id);
@@ -318,6 +346,10 @@ export default function Home() {
     }
     return { paid, owed, cat, day, net, total, settlements };
   }, [members, expenses, shares]);
+
+  if (trip && me && me.status !== "approved") {
+    return <main className="min-h-screen bg-[#f4f3fa] p-6 text-[#17143a]"><section className="mx-auto mt-16 max-w-md rounded-3xl bg-white p-7 text-center shadow-xl"><div className="text-4xl">⏳</div><h1 className="mt-3 text-2xl font-serif text-[#241c7a]">Approval pending</h1><p className="mt-2 text-sm text-slate-600">{me.status === "rejected" ? "Your request to join this trip was declined." : "Your request has been sent to the trip admin. You’ll be able to see the trip once approved."}</p><button className="mt-5 rounded-xl border px-4 py-2" onClick={() => { localStorage.removeItem("tripsplit-last-trip"); setTrip(null); setMe(null); setScreen("home"); }}>Back to home</button></section></main>;
+  }
 
   if (!trip || !me) {
     return <main className="min-h-screen bg-[#f4f3fa] text-[#17143a] p-4 sm:p-8">
@@ -361,28 +393,30 @@ export default function Home() {
   const sortedExpenses = [...expenses].sort((a, b) => b.spent_on.localeCompare(a.spent_on));
 
   return <main className="min-h-screen bg-[#f4f3fa] pb-24 font-[Georgia,serif] text-[#17143a]">
-    <header className="border-b-4 border-[#ff8a2b] bg-[#241c7a] p-4 text-white">
-      <div className="flex items-center justify-between gap-2"><h1 className="text-xl font-serif tracking-wide">🧭 {trip.name}</h1><div className="flex items-center gap-2">{admin && <button className="rounded-lg border border-white/50 px-3 py-2 text-xs font-semibold hover:bg-white/10" onClick={toggleClosed}>{trip.closed ? "Reopen trip" : "Close trip"}</button>}<button aria-label="Refresh trip" className="rounded-lg border border-white/40 px-3 py-2 text-sm" onClick={refresh}>↻</button></div></div>
+    <header className="relative overflow-hidden border-b-4 border-[#ff8a2b] bg-gradient-to-br from-[#17114f] via-[#241c7a] to-[#5144ad] p-4 text-white shadow-lg">
+      <div className="pointer-events-none absolute -right-8 -top-12 h-40 w-40 rounded-full border-[22px] border-white/5" />
+      <div className="pointer-events-none absolute right-24 top-16 h-16 w-16 rounded-full bg-[#ff8a2b]/15 blur-xl" />
+      <div className="relative flex items-center justify-between gap-2"><div><p className="mb-1 text-[9px] font-bold uppercase tracking-[0.28em] text-[#ffbd87]">TRIPSPLIT · YOUR JOURNEY</p><h1 className="text-2xl font-serif tracking-wide">{trip.name}</h1></div><div className="flex items-center gap-2">{admin && <button className="rounded-lg border border-white/50 px-3 py-2 text-xs font-semibold hover:bg-white/10" onClick={toggleClosed}>{trip.closed ? "Reopen trip" : "Close trip"}</button>}<button aria-label="Refresh trip" className="rounded-lg border border-white/40 px-3 py-2 text-sm" onClick={refresh}>↻</button></div></div>
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-white/80">
         <span>{trip.start_date} to {trip.end_date} · {trip.currency}{trip.closed ? " · Closed" : ""} · Live sync on</span>
         <span>{me.name} · {me.role}</span>
       </div>
-      <div className="mt-2 flex items-center gap-2 text-xs"><span>Join code: <b className="select-all tracking-widest">{trip.join_code}</b></span><button className="rounded border border-white/40 px-2 py-1" onClick={() => { void navigator.clipboard?.writeText(trip.join_code); setNotice("Join code copied."); }}>Copy</button><button className="ml-auto underline" onClick={() => { localStorage.removeItem("tripsplit-last-trip"); setTrip(null); setMe(null); setScreen("home"); }}>Switch trip</button></div>
+      <div className="relative mt-3 flex items-center gap-2 text-xs"><span className="rounded-lg border border-white/20 bg-white/10 px-3 py-2">Join code: <b className="ml-1 select-all tracking-widest">{trip.join_code}</b></span><button className="rounded-lg border border-white/30 bg-white/10 px-3 py-2 font-semibold hover:bg-white/20" onClick={shareTrip}>↗ Share link</button><button className="rounded-lg border border-white/30 px-3 py-2" onClick={() => { void navigator.clipboard?.writeText(trip.join_code); setNotice("Join code copied."); }}>Copy code</button><button className="ml-auto underline" onClick={() => { localStorage.removeItem("tripsplit-last-trip"); setTrip(null); setMe(null); setScreen("home"); }}>Switch trip</button></div>
     </header>
 
     {(error || notice) && <div className="mx-3 mt-3 space-y-2">{error && <p className="rounded-lg bg-red-100 p-3 text-sm text-red-800">{error}</p>}{notice && <p className="rounded-lg bg-green-100 p-3 text-sm text-green-800">{notice}</p>}<button className="text-xs underline" onClick={() => { setError(""); setNotice(""); }}>Dismiss</button></div>}
     {busy && <p className="px-4 pt-2 text-xs text-slate-500">Saving / loading…</p>}
 
     {tab === "route" && <>
-      <div className="mx-3 mt-3"><p className="text-xs text-slate-500">Route: {trip.origin} → {trip.destination}</p><button disabled={trip.closed} className="mt-2 w-full rounded-lg bg-[#ff8a2b] p-3 font-semibold disabled:opacity-40" onClick={() => { setEditingStop(null); setStopName(""); setStopArrive(""); setStopDepart(""); setStopNotes(""); setStopMode("car"); }}>+ Add stop</button></div>
-      {(stopName || editingStop === null && stops.length === 0) && !trip.closed && <section className={card}>
+      <div className="mx-3 mt-3"><p className="text-xs text-slate-500">Route: {trip.origin} → {trip.destination}</p><button disabled={trip.closed} className="mt-2 w-full rounded-lg bg-[#ff8a2b] p-3 font-semibold shadow-sm disabled:opacity-40" onClick={() => { setEditingStop(null); setStopName(""); setStopArrive(""); setStopDepart(""); setStopNotes(""); setStopMode("car"); setShowStopForm(true); }}>+ Add stop</button></div>
+      {showStopForm && !trip.closed && <section className={card}>
         <h2 className="mb-2 font-semibold">{editingStop ? "Edit stop" : "New stop"}</h2>
         <input className={input} placeholder="Place name" value={stopName} onChange={e => setStopName(e.target.value)} />
         <label className="mt-2 block text-xs text-slate-500">Arrive<input className={input} type="datetime-local" value={stopArrive} onChange={e => setStopArrive(e.target.value)} /></label>
         <label className="mt-2 block text-xs text-slate-500">Leave<input className={input} type="datetime-local" value={stopDepart} onChange={e => setStopDepart(e.target.value)} /></label>
         <textarea className={input} placeholder="Notes" value={stopNotes} onChange={e => setStopNotes(e.target.value)} />
         <select className={input} value={stopMode} onChange={e => setStopMode(e.target.value)}>{Object.entries(modes).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select>
-        <div className="mt-2 flex gap-2"><button className="rounded-lg bg-[#ff8a2b] px-4 py-2 font-semibold" onClick={saveStop}>Save stop</button><button className="rounded-lg border px-4 py-2" onClick={() => { setStopName(""); setEditingStop(null); }}>Cancel</button></div>
+        <div className="mt-2 flex gap-2"><button className="rounded-lg bg-[#ff8a2b] px-4 py-2 font-semibold" onClick={saveStop}>Save stop</button><button className="rounded-lg border px-4 py-2" onClick={() => { setStopName(""); setStopArrive(""); setStopDepart(""); setStopNotes(""); setEditingStop(null); setShowStopForm(false); }}>Cancel</button></div>
       </section>}
       <section className="mx-3 my-4 rounded-2xl border border-[#e3e1f0] bg-white p-4 shadow-sm">
         <div className="mb-4 flex items-center justify-between"><div><p className="text-[10px] font-semibold uppercase tracking-[0.22em] text-[#8b86a8]">Your journey</p><h2 className="mt-1 font-serif text-xl text-[#241c7a]">The route itinerary</h2></div><span className="rounded-full bg-[#fff1e5] px-3 py-1 text-xs font-semibold text-[#b85b12]">{stops.length} {stops.length === 1 ? "stop" : "stops"}</span></div>
@@ -426,9 +460,11 @@ export default function Home() {
     </>}
 
     {tab === "people" && <>
-      <section className={card}><b>Join code</b><p className="my-1 text-2xl font-serif tracking-widest">{trip.join_code}</p><p className="text-xs text-slate-500">Share this code with friends. They can choose “Join a trip with code” on their phones.</p></section>
-      {members.map(m => { const net = report.net[m.id] || 0; return <section className={card} key={m.id}>
-        <div className="flex items-center gap-2"><b>{m.name}</b><span className="rounded-full border px-2 py-0.5 text-xs text-slate-500">{m.role}</span><span className="flex-1" /><b className={net > 0 ? "text-green-700" : net < 0 ? "text-red-700" : ""}>{net > 0 ? `Gets back ${fmt(net)}` : net < 0 ? `Owes ${fmt(-net)}` : "Settled"}</b></div>
+      <section className={card}><div className="flex items-center justify-between gap-2"><div><b>Invite your group</b><p className="my-1 text-2xl font-serif tracking-widest">{trip.join_code}</p><p className="text-xs text-slate-500">Share the invite link or code with friends.</p></div><button className="rounded-xl bg-[#241c7a] px-3 py-2 text-sm font-semibold text-white" onClick={shareTrip}>↗ Share</button></div></section>
+      {admin && <section className={card}><h2 className="font-semibold">Who can join?</h2><p className="mb-3 mt-1 text-xs text-slate-500">Choose whether new people can enter immediately or need your approval.</p><div className="grid grid-cols-2 gap-2"><button onClick={() => setJoinMode("auto")} className={`rounded-xl border p-3 text-left ${ (trip.join_mode || "auto") === "auto" ? "border-[#ff8a2b] bg-[#fff1e5]" : ""}`}><b className="block text-sm">⚡ Auto join</b><span className="text-xs text-slate-500">Anyone with link can join</span></button><button onClick={() => setJoinMode("approval")} className={`rounded-xl border p-3 text-left ${trip.join_mode === "approval" ? "border-[#ff8a2b] bg-[#fff1e5]" : ""}`}><b className="block text-sm">🛡 Approval</b><span className="text-xs text-slate-500">Admin approves requests</span></button></div></section>}
+      {admin && members.some(m => m.status === "pending") && <section className={card}><h2 className="mb-2 font-semibold">Join requests</h2>{members.filter(m => m.status === "pending").map(m => <div key={m.id} className="flex items-center gap-2 border-b py-2"><span className="flex-1 text-sm">{m.name}</span><button className="rounded-lg bg-green-100 px-3 py-1 text-xs font-semibold text-green-800" onClick={() => approveMember(m, "approved")}>Approve</button><button className="rounded-lg bg-red-100 px-3 py-1 text-xs font-semibold text-red-800" onClick={() => approveMember(m, "rejected")}>Decline</button></div>)}</section>}
+      {members.filter(m => m.status !== "rejected").map(m => { const net = report.net[m.id] || 0; return <section className={card} key={m.id}>
+        <div className="flex items-center gap-2"><b>{m.name}</b><span className="rounded-full border px-2 py-0.5 text-xs text-slate-500">{m.role}</span>{m.status === "pending" && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-800">Pending</span>}<span className="flex-1" /><b className={net > 0 ? "text-green-700" : net < 0 ? "text-red-700" : ""}>{net > 0 ? `Gets back ${fmt(net)}` : net < 0 ? `Owes ${fmt(-net)}` : "Settled"}</b></div>
         <div className="mt-2 grid grid-cols-2 gap-2"><label className="text-xs text-slate-500">Joined<input className={input} type="date" disabled={!admin} value={m.joined_on} onChange={e => updateMemberDate(m.id, "joined_on", e.target.value)} /></label><label className="text-xs text-slate-500">Left<input className={input} type="date" disabled={!admin} value={m.left_on || ""} onChange={e => updateMemberDate(m.id, "left_on", e.target.value)} /></label></div>
         {admin && <button className="mt-2 rounded border px-3 py-1 text-sm" onClick={() => toggleAdmin(m)}>Make {m.role === "admin" ? "member" : "admin"}</button>}
       </section>; })}
